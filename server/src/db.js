@@ -135,6 +135,10 @@ function generateToken(bytes = 24) {
   return crypto.randomBytes(bytes).toString('hex');
 }
 
+// Safe column migrations for existing databases
+try { db.exec("ALTER TABLE policies ADD COLUMN parent_pin TEXT DEFAULT '1234'"); } catch {}
+try { db.exec("ALTER TABLE policies ADD COLUMN lock_settings INTEGER DEFAULT 1"); } catch {}
+
 // Seed default parent account if database is empty
 const parentCount = db.prepare('SELECT COUNT(*) as c FROM parents').get().c;
 if (parentCount === 0) {
@@ -278,6 +282,8 @@ const Queries = {
       bedtimeEnd: p.bedtime_end,
       blockedApps,
       devicePaused: Boolean(p.device_paused),
+      parentPin: p.parent_pin || '1234',
+      lockSettings: p.lock_settings !== undefined ? Boolean(p.lock_settings) : true,
       updatedAt: p.updated_at
     };
   },
@@ -285,6 +291,7 @@ const Queries = {
   updatePolicy(deviceId, updates) {
     const current = Queries.getPolicy(deviceId);
     if (!current) return null;
+    const rawPin = updates.parentPin !== undefined ? String(updates.parentPin).replace(/\D/g, '').slice(0, 8) : current.parentPin;
     const next = {
       dailyLimitMinutes:
         updates.dailyLimitMinutes !== undefined ? Math.max(0, Number(updates.dailyLimitMinutes)) : current.dailyLimitMinutes,
@@ -292,12 +299,14 @@ const Queries = {
       bedtimeStart: updates.bedtimeStart || current.bedtimeStart,
       bedtimeEnd: updates.bedtimeEnd || current.bedtimeEnd,
       blockedApps: Array.isArray(updates.blockedApps) ? updates.blockedApps : current.blockedApps,
-      devicePaused: updates.devicePaused !== undefined ? Boolean(updates.devicePaused) : current.devicePaused
+      devicePaused: updates.devicePaused !== undefined ? Boolean(updates.devicePaused) : current.devicePaused,
+      parentPin: rawPin.length >= 4 ? rawPin : (current.parentPin || '1234'),
+      lockSettings: updates.lockSettings !== undefined ? Boolean(updates.lockSettings) : current.lockSettings
     };
     const now = Date.now();
     db.prepare(
       `UPDATE policies
-       SET daily_limit_minutes = ?, bedtime_enabled = ?, bedtime_start = ?, bedtime_end = ?, blocked_apps_json = ?, device_paused = ?, updated_at = ?
+       SET daily_limit_minutes = ?, bedtime_enabled = ?, bedtime_start = ?, bedtime_end = ?, blocked_apps_json = ?, device_paused = ?, parent_pin = ?, lock_settings = ?, updated_at = ?
        WHERE device_id = ?`
     ).run(
       next.dailyLimitMinutes,
@@ -306,6 +315,8 @@ const Queries = {
       next.bedtimeEnd,
       JSON.stringify(next.blockedApps),
       next.devicePaused ? 1 : 0,
+      next.parentPin,
+      next.lockSettings ? 1 : 0,
       now,
       deviceId
     );

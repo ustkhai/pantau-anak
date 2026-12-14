@@ -63,6 +63,18 @@ public class Prefs {
         return sp(ctx).getString(KEY_POLICY, "");
     }
 
+    public static String getParentPin(Context ctx) {
+        String raw = getPolicyJson(ctx);
+        if (raw != null && !raw.isEmpty()) {
+            try {
+                org.json.JSONObject obj = new org.json.JSONObject(raw);
+                String pin = obj.optString("parentPin", "1234").trim();
+                if (pin.length() >= 4) return pin;
+            } catch (Exception ignored) {}
+        }
+        return "1234";
+    }
+
     public static String normalizeUrl(String raw) {
         if (raw == null) return "";
         String s = raw.trim();

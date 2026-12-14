@@ -2,6 +2,7 @@ package com.pantauanak.child;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.AppOpsManager;
 import android.content.Context;
 import android.content.Intent;
@@ -12,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
 import android.provider.Settings;
+import android.text.InputType;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -78,31 +80,41 @@ public class MainActivity extends Activity {
         }
 
         btnPair.setOnClickListener(v -> doPair());
-        btnUnpair.setOnClickListener(v -> doUnpair());
+        btnUnpair.setOnClickListener(v -> requireParentPin("Nyahpaut Peranti", this::doUnpair));
         btnScreenShare.setOnClickListener(v -> toggleScreenShare());
 
         findViewById(R.id.btn_perm_usage).setOnClickListener(v ->
-            startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+            runPermissionAction(hasUsageAccess(), () -> {
+                MonitorService.unlockSettingsFor(180_000L);
+                startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
+            }));
 
-        findViewById(R.id.btn_perm_overlay).setOnClickListener(v -> {
-            Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:" + getPackageName()));
-            startActivity(i);
-        });
+        findViewById(R.id.btn_perm_overlay).setOnClickListener(v ->
+            runPermissionAction(Settings.canDrawOverlays(this), () -> {
+                MonitorService.unlockSettingsFor(180_000L);
+                Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            }));
 
         findViewById(R.id.btn_perm_location).setOnClickListener(v ->
-            requestPermissions(new String[]{
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            }, REQ_LOCATION));
+            runPermissionAction(hasLocationPerm(), () -> {
+                MonitorService.unlockSettingsFor(180_000L);
+                requestPermissions(new String[]{
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                }, REQ_LOCATION);
+            }));
 
-        findViewById(R.id.btn_perm_notif).setOnClickListener(v -> {
-            if (Build.VERSION.SDK_INT >= 33) {
-                requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF);
-            } else {
-                Toast.makeText(this, "Notifikasi sudah aktif.", Toast.LENGTH_SHORT).show();
-            }
-        });
+        findViewById(R.id.btn_perm_notif).setOnClickListener(v ->
+            runPermissionAction(hasNotifPerm(), () -> {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    MonitorService.unlockSettingsFor(180_000L);
+                    requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF);
+                } else {
+                    Toast.makeText(this, "Notifikasi sudah aktif.", Toast.LENGTH_SHORT).show();
+                }
+            }));
 
         if (Prefs.isPaired(this)) {
             startMonitorService();
@@ -259,6 +271,36 @@ public class MainActivity extends Activity {
         btnPair.setText("Pautkan Peranti Sekarang");
         txtPairError.setText(msg);
         txtPairError.setVisibility(View.VISIBLE);
+    }
+
+    private void runPermissionAction(boolean alreadyGranted, Runnable action) {
+        if (Prefs.isPaired(this) && alreadyGranted) {
+            requireParentPin("Ubah Kebenaran", action);
+        } else {
+            action.run();
+        }
+    }
+
+    private void requireParentPin(String title, Runnable onSuccess) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        input.setHint("Masukkan PIN Ibu Bapa");
+        input.setPadding(40, 30, 40, 30);
+
+        new AlertDialog.Builder(this)
+            .setTitle("🔒 " + title)
+            .setMessage("Tindakan ini dilindungi oleh PIN Ibu Bapa.")
+            .setView(input)
+            .setPositiveButton("Sahkan", (dialog, which) -> {
+                String entered = input.getText().toString().trim();
+                if (entered.equals(Prefs.getParentPin(this))) {
+                    onSuccess.run();
+                } else {
+                    Toast.makeText(this, "PIN Ibu Bapa salah!", Toast.LENGTH_SHORT).show();
+                }
+            })
+            .setNegativeButton("Batal", null)
+            .show();
     }
 
     private void doUnpair() {

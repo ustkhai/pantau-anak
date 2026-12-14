@@ -1,6 +1,7 @@
 package com.pantauanak.child;
 
 import android.Manifest;
+import android.app.AppOpsManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -27,6 +28,8 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Process;
+import android.provider.Settings;
 import java.net.URLEncoder;
 import java.util.Calendar;
 import java.util.HashMap;
@@ -46,6 +49,11 @@ public class MonitorService extends Service {
 
     private static volatile MonitorService instance;
     public static volatile boolean wsConnected = false;
+    public static volatile long settingsUnlockedUntilMs = 0L;
+
+    public static void unlockSettingsFor(long durationMs) {
+        settingsUnlockedUntilMs = System.currentTimeMillis() + durationMs;
+    }
 
     private Handler handler;
     private WebSocketClient wsClient;
@@ -63,7 +71,12 @@ public class MonitorService extends Service {
     private String bedtimeStart = "22:00";
     private String bedtimeEnd = "06:30";
     private boolean devicePaused = false;
+    private boolean lockSettings = true;
     private final Set<String> blockedApps = new HashSet<>();
+
+    private boolean prevUsageOk = false;
+    private boolean prevOverlayOk = false;
+    private boolean prevLocOk = false;
 
     private LocationManager locationManager;
     private final LocationListener locationListener = new LocationListener() {
@@ -83,6 +96,9 @@ public class MonitorService extends Service {
             tickCounter++;
             try {
                 pollAndEnforce();
+                if (tickCounter % 5 == 0) {
+                    checkPermissionTamper();
+                }
                 if (tickCounter % 15 == 1) {
                     syncDailyUsage();
                 }
@@ -359,6 +375,7 @@ public class MonitorService extends Service {
         bedtimeStart = p.optString("bedtimeStart", "22:00");
         bedtimeEnd = p.optString("bedtimeEnd", "06:30");
         devicePaused = p.optBoolean("devicePaused", false);
+        lockSettings = p.optBoolean("lockSettings", true);
         blockedApps.clear();
         JSONArray arr = p.optJSONArray("blockedApps");
         if (arr != null) {
@@ -412,8 +429,21 @@ public class MonitorService extends Service {
 
         String blockTitle = null;
         String blockReason = null;
+        boolean allowPinUnlock = false;
 
-        if (devicePaused) {
+        boolean isProtectedSettingsPkg =
+            pkg.equals("com.android.settings")
+            || pkg.equals("com.google.android.packageinstaller")
+            || pkg.equals("com.android.packageinstaller")
+            || pkg.equals("com.samsung.android.packageinstaller")
+            || pkg.equals("com.google.android.permissioncontroller")
+            || pkg.equals("com.android.permissioncontroller");
+
+        if (isProtectedSettingsPkg && lockSettings && System.currentTimeMillis() > settingsUnlockedUntilMs) {
+            blockTitle = "Tetapan Dikunci oleh Ibu Bapa";
+            blockReason = "Akses kepada Tetapan & Kebenaran peranti memerlukan PIN Ibu Bapa.";
+            allowPinUnlock = true;
+        } else if (devicePaused) {
             blockTitle = "Telefon Dijeda Sementara";
             blockReason = "Ibu bapa telah menjeda penggunaan peranti ini buat sementara waktu.";
         } else if (bedtimeEnabled && isCurrentlyBedtime()) {
@@ -429,11 +459,12 @@ public class MonitorService extends Service {
 
         if (blockTitle != null) {
             long now = System.currentTimeMillis();
-            if (now - lastBlockLaunchMs > 2500) {
+            if (now - lastBlockLaunchMs > 2200) {
                 lastBlockLaunchMs = now;
                 Intent i = new Intent(this, BlockActivity.class);
                 i.putExtra(BlockActivity.EXTRA_TITLE, blockTitle);
                 i.putExtra(BlockActivity.EXTRA_REASON, blockReason);
+                i.putExtra(BlockActivity.EXTRA_ALLOW_PIN_UNLOCK, allowPinUnlock);
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 try {
                     startActivity(i);
@@ -451,6 +482,37 @@ public class MonitorService extends Service {
                 }
             }
         }
+    }
+
+    private void checkPermissionTamper() {
+        boolean usageOk = false;
+        try {
+            AppOpsManager appOps = (AppOpsManager) getSystemService(Context.APP_OPS_SERVICE);
+            int mode = appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), getPackageName());
+            usageOk = (mode == AppOpsManager.MODE_ALLOWED);
+        } catch (Exception ignored) {}
+        boolean overlayOk = Settings.canDrawOverlays(this);
+        boolean locOk = hasLocationPermission();
+
+        if (prevUsageOk && !usageOk) sendTamperAlert("Kebenaran Akses Penggunaan App (Usage Access) telah dimatikan!");
+        if (prevOverlayOk && !overlayOk) sendTamperAlert("Kebenaran Papar Atas App (Overlay) telah dimatikan!");
+        if (prevLocOk && !locOk) sendTamperAlert("Kebenaran Lokasi GPS telah dimatikan!");
+
+        prevUsageOk = usageOk;
+        prevOverlayOk = overlayOk;
+        prevLocOk = locOk;
+    }
+
+    private void sendTamperAlert(String reason) {
+        if (wsClient == null || !wsClient.isOpen()) return;
+        try {
+            JSONObject ev = new JSONObject();
+            ev.put("type", "blocked_event");
+            ev.put("packageName", "com.android.settings");
+            ev.put("appName", "Amaran Kebenaran");
+            ev.put("reason", "⚠️ " + reason);
+            wsClient.sendText(ev.toString());
+        } catch (Exception ignored) {}
     }
 
     private boolean isCurrentlyBedtime() {

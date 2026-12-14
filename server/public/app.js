@@ -349,6 +349,8 @@
     $('policy-bedtime-enabled').checked = policy.bedtimeEnabled;
     $('policy-bedtime-start').value = policy.bedtimeStart || '22:00';
     $('policy-bedtime-end').value = policy.bedtimeEnd || '06:30';
+    $('policy-parent-pin').value = policy.parentPin || '1234';
+    $('policy-lock-settings').checked = policy.lockSettings !== false;
     state.draftBlockedApps = [...(policy.blockedApps || [])];
     renderBlockedControls();
   }
@@ -612,11 +614,18 @@
   $('btn-save-policy').addEventListener('click', () => {
     const dev = getSelectedDevice();
     if (!dev) return;
+    const pin = $('policy-parent-pin').value.replace(/\D/g, '');
+    if (pin.length < 4) {
+      showToast('PIN Ibu Bapa mestilah sekurang-kurangnya 4 digit.');
+      return;
+    }
     savePolicyPatch(dev.id, {
       dailyLimitMinutes: Number($('policy-limit-num').value) || 0,
       bedtimeEnabled: $('policy-bedtime-enabled').checked,
       bedtimeStart: $('policy-bedtime-start').value,
       bedtimeEnd: $('policy-bedtime-end').value,
+      parentPin: pin,
+      lockSettings: $('policy-lock-settings').checked,
       blockedApps: state.draftBlockedApps
     });
   });
