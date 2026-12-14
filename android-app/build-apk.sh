@@ -11,11 +11,12 @@ GEN_DIR="$BUILD_DIR/gen"
 OBJ_DIR="$BUILD_DIR/obj"
 DEX_DIR="$BUILD_DIR/dex"
 RES_ZIP="$BUILD_DIR/res.zip"
-UNSIGNED_APK="$BUILD_DIR/PantauAnak-unsigned.apk"
+RAW_APK="$BUILD_DIR/PantauAnak-raw.apk"
+ALIGNED_APK="$BUILD_DIR/PantauAnak-aligned.apk"
 SIGNED_APK="$BUILD_DIR/PantauAnak.apk"
 KEYSTORE="$BUILD_DIR/pantau-debug.jks"
 
-rm -rf "$GEN_DIR" "$OBJ_DIR" "$DEX_DIR" "$RES_ZIP" "$UNSIGNED_APK" "$SIGNED_APK"
+rm -rf "$GEN_DIR" "$OBJ_DIR" "$DEX_DIR" "$RES_ZIP" "$RAW_APK" "$ALIGNED_APK" "$SIGNED_APK" "$SIGNED_APK.idsig"
 mkdir -p "$GEN_DIR" "$OBJ_DIR" "$DEX_DIR"
 
 echo "1/5 Compiling Android resources with aapt2..."
@@ -28,7 +29,7 @@ aapt2 link \
   --java "$GEN_DIR" \
   --min-sdk-version 26 \
   --target-sdk-version 34 \
-  -o "$UNSIGNED_APK" \
+  -o "$RAW_APK" \
   "$RES_ZIP"
 
 echo "3/5 Compiling Java sources with javac (Java 11 bytecode)..."
@@ -47,12 +48,46 @@ d8 \
   --output "$DEX_DIR" \
   $CLASS_FILES
 
-echo "5/5 Packaging classes.dex & signing APK..."
-python3 - "$UNSIGNED_APK" "$DEX_DIR/classes.dex" << 'PY'
-import sys, zipfile
-apk_path, dex_path = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(apk_path, 'a', compression=zipfile.ZIP_DEFLATED) as zf:
-    zf.write(dex_path, 'classes.dex')
+echo "5/5 Packaging, 4-byte aligning (Android 11+ requirement), & signing APK..."
+python3 - "$RAW_APK" "$DEX_DIR/classes.dex" "$ALIGNED_APK" << 'PY'
+import sys, struct, zipfile
+
+raw_apk, dex_path, out_apk = sys.argv[1], sys.argv[2], sys.argv[3]
+
+with zipfile.ZipFile(raw_apk, 'r') as zin, zipfile.ZipFile(out_apk, 'w') as zout:
+    entries = []
+    for info in zin.infolist():
+        data = zin.read(info.filename)
+        ctype = zipfile.ZIP_STORED if info.filename == 'resources.arsc' else info.compress_type
+        entries.append((info.filename, data, ctype))
+    with open(dex_path, 'rb') as f:
+        entries.append(('classes.dex', f.read(), zipfile.ZIP_DEFLATED))
+
+    for name, data, ctype in entries:
+        zi = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+        zi.compress_type = ctype
+        zi.external_attr = 0o644 << 16
+        if ctype == zipfile.ZIP_STORED:
+            cur_pos = zout.fp.tell()
+            fname_len = len(name.encode('utf-8'))
+            # Local file header = 30 bytes + fname_len + extra_len
+            data_offset = cur_pos + 30 + fname_len
+            pad = (4 - (data_offset % 4)) % 4
+            if pad:
+                zi.extra = b'\x00' * pad
+        zout.writestr(zi, data)
+
+# Verify exact 4-byte alignment of resources.arsc
+with open(out_apk, 'rb') as f:
+    with zipfile.ZipFile(out_apk, 'r') as zchk:
+        info = zchk.getinfo('resources.arsc')
+        f.seek(info.header_offset)
+        sig, _, _, _, _, _, _, _, _, fn_len, ex_len = struct.unpack('<IHHHHHIIIHH', f.read(30))
+        assert sig == 0x04034b50, 'Invalid local header'
+        data_pos = info.header_offset + 30 + fn_len + ex_len
+        print(f"resources.arsc: compress={info.compress_type}, data_offset={data_pos}, mod4={data_pos % 4}")
+        assert info.compress_type == zipfile.ZIP_STORED, 'resources.arsc must be uncompressed'
+        assert data_pos % 4 == 0, 'resources.arsc must be 4-byte aligned'
 PY
 
 if [ ! -f "$KEYSTORE" ]; then
@@ -73,8 +108,9 @@ apksigner sign \
   --ks-pass pass:pantau123 \
   --key-pass pass:pantau123 \
   --out "$SIGNED_APK" \
-  "$UNSIGNED_APK"
+  "$ALIGNED_APK"
 
 apksigner verify --verbose "$SIGNED_APK"
+rm -f "$RAW_APK" "$ALIGNED_APK"
 ls -lh "$SIGNED_APK"
-echo "✅ APK berjaya dibina: $SIGNED_APK"
+echo "✅ APK aligned & signed berjaya dibina: $SIGNED_APK"
