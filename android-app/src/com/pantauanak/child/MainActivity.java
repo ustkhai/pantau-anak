@@ -1,0 +1,332 @@
+package com.pantauanak.child;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AppOpsManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Process;
+import android.provider.Settings;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
+
+public class MainActivity extends Activity {
+    public static final String EXTRA_REQUEST_SCREEN_SHARE = "request_screen_share";
+    private static final int REQ_LOCATION = 1001;
+    private static final int REQ_NOTIF = 1002;
+    private static final int REQ_SCREEN_CAPTURE = 1003;
+
+    private LinearLayout cardPairing;
+    private LinearLayout cardStatus;
+    private EditText inputServerUrl;
+    private EditText inputPairingCode;
+    private TextView txtPairError;
+    private TextView txtDeviceName;
+    private TextView txtConnStatus;
+    private TextView txtPolicySummary;
+    private Button btnPair;
+    private Button btnScreenShare;
+    private Button btnUnpair;
+
+    private TextView statusUsage;
+    private TextView statusOverlay;
+    private TextView statusLocation;
+    private TextView statusNotif;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+
+        cardPairing = findViewById(R.id.card_pairing);
+        cardStatus = findViewById(R.id.card_status);
+        inputServerUrl = findViewById(R.id.input_server_url);
+        inputPairingCode = findViewById(R.id.input_pairing_code);
+        txtPairError = findViewById(R.id.txt_pair_error);
+        txtDeviceName = findViewById(R.id.txt_device_name);
+        txtConnStatus = findViewById(R.id.txt_conn_status);
+        txtPolicySummary = findViewById(R.id.txt_policy_summary);
+        btnPair = findViewById(R.id.btn_pair);
+        btnScreenShare = findViewById(R.id.btn_screen_share);
+        btnUnpair = findViewById(R.id.btn_unpair);
+
+        statusUsage = findViewById(R.id.status_usage);
+        statusOverlay = findViewById(R.id.status_overlay);
+        statusLocation = findViewById(R.id.status_location);
+        statusNotif = findViewById(R.id.status_notif);
+
+        String savedUrl = Prefs.getServerUrl(this);
+        if (!savedUrl.isEmpty()) {
+            inputServerUrl.setText(savedUrl);
+        }
+
+        btnPair.setOnClickListener(v -> doPair());
+        btnUnpair.setOnClickListener(v -> doUnpair());
+        btnScreenShare.setOnClickListener(v -> toggleScreenShare());
+
+        findViewById(R.id.btn_perm_usage).setOnClickListener(v ->
+            startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+
+        findViewById(R.id.btn_perm_overlay).setOnClickListener(v -> {
+            Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        });
+
+        findViewById(R.id.btn_perm_location).setOnClickListener(v ->
+            requestPermissions(new String[]{
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            }, REQ_LOCATION));
+
+        findViewById(R.id.btn_perm_notif).setOnClickListener(v -> {
+            if (Build.VERSION.SDK_INT >= 33) {
+                requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF);
+            } else {
+                Toast.makeText(this, "Notifikasi sudah aktif.", Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        if (Prefs.isPaired(this)) {
+            startMonitorService();
+        }
+        handleIncomingIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshUI();
+    }
+
+    private void handleIncomingIntent(Intent intent) {
+        if (intent != null && intent.getBooleanExtra(EXTRA_REQUEST_SCREEN_SHARE, false)) {
+            intent.removeExtra(EXTRA_REQUEST_SCREEN_SHARE);
+            if (!ScreenCaptureService.isRunning && Prefs.isPaired(this)) {
+                launchScreenCapturePrompt();
+            }
+        }
+    }
+
+    private void refreshUI() {
+        boolean paired = Prefs.isPaired(this);
+        cardPairing.setVisibility(paired ? View.GONE : View.VISIBLE);
+        cardStatus.setVisibility(paired ? View.VISIBLE : View.GONE);
+
+        if (paired) {
+            txtDeviceName.setText(Prefs.getDeviceName(this));
+            txtConnStatus.setText(MonitorService.wsConnected
+                ? "● Disambung Langsung ke Portal Ibu Bapa"
+                : "● Menunggu Sambungan Pelayan...");
+            txtConnStatus.setTextColor(MonitorService.wsConnected ? 0xFF4ADE80 : 0xFFFBBF24);
+            txtPolicySummary.setText("Pelayan: " + Prefs.getServerUrl(this) +
+                "\nStatus Skrin Langsung: " + (ScreenCaptureService.isRunning ? "Sedang Dikongsi" : "Tidak Aktif"));
+            btnScreenShare.setText(ScreenCaptureService.isRunning
+                ? "⏹ Henti Kongsi Skrin Langsung"
+                : "📺 Mula Kongsi Skrin Langsung");
+        }
+
+        // Permissions checklist
+        setPermBadge(statusUsage, hasUsageAccess());
+        setPermBadge(statusOverlay, Settings.canDrawOverlays(this));
+        setPermBadge(statusLocation, hasLocationPerm());
+        setPermBadge(statusNotif, hasNotifPerm());
+    }
+
+    private void setPermBadge(TextView tv, boolean granted) {
+        tv.setText(granted ? "✓ Dibenarkan" : "⚠ Perlu tetapan");
+        tv.setTextColor(granted ? 0xFF4ADE80 : 0xFFFBBF24);
+    }
+
+    private boolean hasUsageAccess() {
+        try {
+            AppOpsManager appOps = (AppOpsManager) getSystemService(Context.APP_OPS_SERVICE);
+            int mode = appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), getPackageName());
+            return mode == AppOpsManager.MODE_ALLOWED;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean hasLocationPerm() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasNotifPerm() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private void doPair() {
+        String rawUrl = inputServerUrl.getText().toString().trim();
+        String code = inputPairingCode.getText().toString().trim();
+        txtPairError.setVisibility(View.GONE);
+
+        if (rawUrl.isEmpty() || code.length() != 6) {
+            txtPairError.setText("Sila masukkan Server URL dan Kod Pasangan 6 digit.");
+            txtPairError.setVisibility(View.VISIBLE);
+            return;
+        }
+
+        final String serverUrl = Prefs.normalizeUrl(rawUrl);
+        btnPair.setEnabled(false);
+        btnPair.setText("Memautkan...");
+
+        new Thread(() -> {
+            try {
+                URL url = new URL(serverUrl + "/api/pair");
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setDoOutput(true);
+
+                JSONObject body = new JSONObject();
+                body.put("pairingCode", code);
+                body.put("model", Build.MANUFACTURER + " " + Build.MODEL);
+                body.put("androidVersion", Build.VERSION.RELEASE);
+
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+
+                int status = conn.getResponseCode();
+                InputStream is = status >= 200 && status < 300 ? conn.getInputStream() : conn.getErrorStream();
+                BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                JSONObject resp = new JSONObject(sb.toString());
+
+                if (status >= 200 && status < 300) {
+                    Prefs.savePairing(
+                        this,
+                        serverUrl,
+                        resp.getString("deviceId"),
+                        resp.optString("deviceName", "Telefon Anak"),
+                        resp.getString("deviceToken")
+                    );
+                    if (resp.has("policy") && !resp.isNull("policy")) {
+                        Prefs.savePolicyJson(this, resp.getJSONObject("policy").toString());
+                    }
+                    runOnUiThread(() -> {
+                        btnPair.setEnabled(true);
+                        btnPair.setText("Pautkan Peranti Sekarang");
+                        startMonitorService();
+                        refreshUI();
+                        Toast.makeText(this, "Berjaya dipautkan ke Portal Ibu Bapa!", Toast.LENGTH_LONG).show();
+                    });
+                } else {
+                    String errMsg = resp.optString("error", "Gagal memautkan (HTTP " + status + ")");
+                    runOnUiThread(() -> showPairError(errMsg));
+                }
+            } catch (Exception e) {
+                runOnUiThread(() -> showPairError("Tidak dapat menghubungi pelayan: " + e.getMessage()));
+            }
+        }).start();
+    }
+
+    private void showPairError(String msg) {
+        btnPair.setEnabled(true);
+        btnPair.setText("Pautkan Peranti Sekarang");
+        txtPairError.setText(msg);
+        txtPairError.setVisibility(View.VISIBLE);
+    }
+
+    private void doUnpair() {
+        Intent stopScreen = new Intent(this, ScreenCaptureService.class);
+        stopScreen.setAction(ScreenCaptureService.ACTION_STOP);
+        startService(stopScreen);
+        stopService(new Intent(this, MonitorService.class));
+        Prefs.clearPairing(this);
+        refreshUI();
+        Toast.makeText(this, "Peranti telah dinyahpaut.", Toast.LENGTH_SHORT).show();
+    }
+
+    private void startMonitorService() {
+        Intent svc = new Intent(this, MonitorService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(svc);
+        } else {
+            startService(svc);
+        }
+    }
+
+    private void toggleScreenShare() {
+        if (ScreenCaptureService.isRunning) {
+            Intent stop = new Intent(this, ScreenCaptureService.class);
+            stop.setAction(ScreenCaptureService.ACTION_STOP);
+            startService(stop);
+            btnScreenShare.postDelayed(this::refreshUI, 400);
+        } else {
+            launchScreenCapturePrompt();
+        }
+    }
+
+    private void launchScreenCapturePrompt() {
+        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (mpm != null) {
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_SCREEN_CAPTURE);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SCREEN_CAPTURE) {
+            if (resultCode == RESULT_OK && data != null) {
+                Intent svc = new Intent(this, ScreenCaptureService.class);
+                svc.setAction(ScreenCaptureService.ACTION_START);
+                svc.putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode);
+                svc.putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(svc);
+                } else {
+                    startService(svc);
+                }
+                Toast.makeText(this, "Perkongsian skrin langsung bermula.", Toast.LENGTH_SHORT).show();
+            } else {
+                MonitorService.notifyScreenShareStatus(false, "Kebenaran perkongsian skrin dibatalkan");
+                Toast.makeText(this, "Perkongsian skrin dibatalkan.", Toast.LENGTH_SHORT).show();
+            }
+            btnScreenShare.postDelayed(this::refreshUI, 500);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        refreshUI();
+        if (Prefs.isPaired(this)) {
+            startMonitorService();
+        }
+    }
+}

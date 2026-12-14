@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PantauAnak — Portal Kawalan Ibu Bapa Langsung</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Toast notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Auth View -->
+  <div id="auth-view" class="auth-shell">
+    <div class="auth-card">
+      <div class="brand-row">
+        <div class="brand-icon">🛡️</div>
+        <div>
+          <h1>PantauAnak</h1>
+          <p class="muted">Portal Pemantauan &amp; Keselamatan Peranti Anak</p>
+        </div>
+      </div>
+
+      <div class="auth-tabs">
+        <button id="tab-login" class="auth-tab active" type="button">Log Masuk</button>
+        <button id="tab-register" class="auth-tab" type="button">Daftar Akaun</button>
+      </div>
+
+      <form id="login-form" class="form-stack">
+        <label>
+          <span>Emel Ibu Bapa</span>
+          <input id="login-email" type="email" required value="ibubapa@pantau.local" placeholder="nama@emel.com" />
+        </label>
+        <label>
+          <span>Kata Laluan</span>
+          <input id="login-password" type="password" required value="pantau123" placeholder="••••••••" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-full">Log Masuk ke Portal</button>
+        <div class="hint-box">
+          <strong>Akaun Lalai Sedia Ada:</strong><br />
+          Emel: <code>ibubapa@pantau.local</code> &nbsp;|&nbsp; Kata laluan: <code>pantau123</code>
+        </div>
+      </form>
+
+      <form id="register-form" class="form-stack hidden">
+        <label>
+          <span>Nama Penuh</span>
+          <input id="reg-name" type="text" required placeholder="Contoh: Ahmad / Siti" />
+        </label>
+        <label>
+          <span>Emel</span>
+          <input id="reg-email" type="email" required placeholder="nama@emel.com" />
+        </label>
+        <label>
+          <span>Kata Laluan (min. 6 aksara)</span>
+          <input id="reg-password" type="password" required minlength="6" placeholder="••••••••" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-full">Cipta Akaun Ibu Bapa</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main Portal App -->
+  <div id="portal-view" class="portal-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-badge">🛡️ PantauAnak</span>
+        <span id="ws-status" class="pill pill-warn">Menyambung...</span>
+      </div>
+      <div class="topbar-right">
+        <a id="apk-download-btn" href="/download/PantauAnak.apk" class="btn btn-outline btn-sm hidden" download>
+          ⬇ Muat Turun APK Anak
+        </a>
+        <span id="parent-name-label" class="muted hide-sm"></span>
+        <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">Log Keluar</button>
+      </div>
+    </header>
+
+    <div class="layout-grid">
+      <!-- Sidebar: Child Devices -->
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <h2>Peranti Anak</h2>
+          <button id="open-add-modal-btn" class="btn btn-primary btn-sm" type="button">+ Tambah</button>
+        </div>
+
+        <div id="device-list" class="device-list"></div>
+
+        <div class="sidebar-footer">
+          <button id="add-demo-btn" class="btn btn-soft btn-full" type="button">
+            ✨ Tambah Telefon Simulasi (Demo)
+          </button>
+          <p class="tiny muted">
+            Guna mod simulasi untuk menguji paparan langsung, sekatan app &amp; lokasi serta-merta.
+          </p>
+        </div>
+      </aside>
+
+      <!-- Main Workspace -->
+      <main class="main-panel">
+        <div id="empty-state" class="empty-card">
+          <div class="empty-emoji">📱</div>
+          <h2>Tiada Peranti Anak Dipautkan Lagi</h2>
+          <p class="muted">
+            Tambahkan telefon anak anda untuk mendapatkan <strong>kod pasangan 6 digit</strong>,
+            atau cuba <strong>Telefon Simulasi</strong> untuk melihat semua fungsi secara langsung.
+          </p>
+          <div class="btn-row">
+            <button id="empty-add-btn" class="btn btn-primary" type="button">+ Tambah Telefon Anak</button>
+            <button id="empty-demo-btn" class="btn btn-soft" type="button">✨ Cuba Mod Simulasi</button>
+          </div>
+        </div>
+
+        <div id="device-detail" class="hidden">
+          <!-- Hero Live Status Card -->
+          <section class="hero-card">
+            <div class="hero-top">
+              <div>
+                <div class="hero-title-row">
+                  <h2 id="dev-title">Nama Anak</h2>
+                  <span id="dev-online-pill" class="pill pill-offline">Luar Talian</span>
+                  <span id="dev-sim-pill" class="pill pill-info hidden">Simulasi</span>
+                </div>
+                <p id="dev-meta" class="muted tiny">Model • Android</p>
+              </div>
+              <div class="hero-actions">
+                <button id="btn-toggle-pause" class="btn btn-danger btn-sm" type="button">⏸ Jeda Telefon</button>
+                <button id="btn-ring" class="btn btn-outline btn-sm" type="button">🔔 Peringatan</button>
+                <button id="btn-pair-info" class="btn btn-ghost btn-sm" type="button">🔗 Kod Pautan</button>
+                <button id="btn-delete-dev" class="btn btn-ghost btn-sm text-danger" type="button">🗑️</button>
+              </div>
+            </div>
+
+            <div class="live-grid">
+              <div class="stat-box stat-highlight">
+                <span class="stat-label">SEDANG DIGUNAKAN SEKARANG</span>
+                <div id="live-app-name" class="stat-big">—</div>
+                <div id="live-activity-title" class="stat-sub">Menunggu data dari telefon anak...</div>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">MASA SKRIN HARI INI</span>
+                <div id="live-usage-today" class="stat-big">0 min</div>
+                <div class="progress-track">
+                  <div id="usage-progress-bar" class="progress-fill" style="width: 0%"></div>
+                </div>
+                <div id="live-limit-text" class="stat-sub">Had harian: 120 min</div>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">STATUS PERANTI</span>
+                <div id="live-battery" class="stat-big">—</div>
+                <div id="live-screen-state" class="stat-sub">Skrin: —</div>
+                <div id="live-last-seen" class="stat-sub tiny">Kemas kini: —</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Feature Tabs -->
+          <nav class="sub-tabs">
+            <button class="sub-tab active" data-tab="screen" type="button">📺 Skrin Langsung</button>
+            <button class="sub-tab" data-tab="usage" type="button">📊 Laporan &amp; Aktiviti</button>
+            <button class="sub-tab" data-tab="controls" type="button">🔒 Sekatan &amp; Jadual</button>
+            <button class="sub-tab" data-tab="location" type="button">📍 Lokasi GPS</button>
+          </nav>
+
+          <!-- TAB: Live Screen -->
+          <section id="pane-screen" class="tab-pane">
+            <div class="screen-layout">
+              <div class="phone-bezel">
+                <div class="phone-notch"></div>
+                <div id="screen-stage" class="screen-stage">
+                  <img id="live-screen-img" class="hidden" alt="Paparan Skrin Langsung Anak" />
+                  <div id="screen-placeholder" class="screen-placeholder">
+                    <div class="empty-emoji">📲</div>
+                    <p><strong>Paparan Skrin Tidak Aktif</strong></p>
+                    <p class="tiny muted">Klik butang di sebelah untuk meminta paparan skrin langsung atas permintaan.</p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <h3>Kawalan Skrin Langsung (Atas Permintaan)</h3>
+                <p class="muted">
+                  Lihat apa yang sedang dipaparkan di skrin telefon anak secara masa nyata.
+                  Untuk ketelusan &amp; pematuhan Android, notifikasi perkongsian skrin aktif akan dipaparkan di telefon anak sepanjang sesi ini.
+                </p>
+
+                <div class="btn-row" style="margin: 16px 0;">
+                  <button id="btn-start-screen" class="btn btn-primary" type="button">▶ Minta Paparan Skrin</button>
+                  <button id="btn-stop-screen" class="btn btn-danger hidden" type="button">⏹ Henti Strim</button>
+                </div>
+
+                <div class="info-list">
+                  <div class="info-row">
+                    <span>Status Strim</span>
+                    <strong id="screen-status-label">Tidak aktif</strong>
+                  </div>
+                  <div class="info-row">
+                    <span>Bingkai Terakhir</span>
+                    <strong id="screen-fps-label">—</strong>
+                  </div>
+                  <div class="info-row">
+                    <span>App Semasa</span>
+                    <strong id="screen-app-label">—</strong>
+                  </div>
+                </div>
+
+                <div class="hint-box" style="margin-top: 16px;">
+                  <strong>Nota Android:</strong> Apabila anda menekan <em>Minta Paparan Skrin</em> pada peranti fizikal,
+                  aplikasi <strong>PantauAnak</strong> di telefon anak akan mengaktifkan sesi <code>MediaProjection</code>
+                  (atau memaparkan pengesahan skrin Android jika belum dibenarkan).
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB: Usage & Activity -->
+          <section id="pane-usage" class="tab-pane hidden">
+            <div class="two-col">
+              <div class="panel-card">
+                <div class="card-header-row">
+                  <h3>Penggunaan App Harian</h3>
+                  <input id="usage-date-picker" type="date" class="input-sm" />
+                </div>
+                <div id="usage-bars" class="usage-bars"></div>
+
+                <h4 style="margin-top: 22px; margin-bottom: 10px;">Trend 7 Hari Terakhir</h4>
+                <div id="weekly-chart" class="weekly-chart"></div>
+              </div>
+
+              <div class="panel-card">
+                <div class="card-header-row">
+                  <h3>Garis Masa Aktiviti Langsung</h3>
+                  <button id="btn-refresh-logs" class="btn btn-ghost btn-sm" type="button">↻ Segar</button>
+                </div>
+                <div id="activity-log-list" class="log-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB: Controls (Screen time, Bedtime, App Blocker) -->
+          <section id="pane-controls" class="tab-pane hidden">
+            <div class="two-col">
+              <div class="panel-card">
+                <h3>Had Masa Skrin &amp; Waktu Tidur</h3>
+                <div class="form-stack">
+                  <label>
+                    <span>Had Masa Skrin Harian (minit, 0 = tiada had)</span>
+                    <div class="range-row">
+                      <input id="policy-limit-range" type="range" min="0" max="480" step="15" value="120" />
+                      <input id="policy-limit-num" type="number" min="0" max="1440" value="120" class="input-num" />
+                    </div>
+                  </label>
+
+                  <label class="switch-row">
+                    <input id="policy-bedtime-enabled" type="checkbox" checked />
+                    <span>Aktifkan Jadual Waktu Tidur (Kunci automatik waktu malam)</span>
+                  </label>
+
+                  <div class="time-grid">
+                    <label>
+                      <span>Mula Tidur</span>
+                      <input id="policy-bedtime-start" type="time" value="22:00" />
+                    </label>
+                    <label>
+                      <span>Tamat Tidur</span>
+                      <input id="policy-bedtime-end" type="time" value="06:30" />
+                    </label>
+                  </div>
+
+                  <button id="btn-save-policy" class="btn btn-primary" type="button">
+                    💾 Simpan &amp; Hantar ke Telefon Anak
+                  </button>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <h3>Sekat Aplikasi Tertentu</h3>
+                <p class="muted tiny" style="margin-bottom: 12px;">
+                  Tandakan app yang ingin disekat. Apabila anak cuba membukanya, skrin sekatan PantauAnak akan muncul serta-merta.
+                </p>
+                <div id="popular-apps-grid" class="chip-grid"></div>
+
+                <div class="inline-form" style="margin-top: 14px;">
+                  <input id="custom-pkg-input" type="text" placeholder="Nama pakej lain (cth: com.instagram.android)" />
+                  <button id="btn-add-custom-pkg" class="btn btn-outline btn-sm" type="button">+ Sekat</button>
+                </div>
+
+                <div style="margin-top: 14px;">
+                  <span class="tiny muted">Senarai Pakej Disekat:</span>
+                  <div id="blocked-tags" class="tag-list"></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB: GPS Location -->
+          <section id="pane-location" class="tab-pane hidden">
+            <div class="two-col">
+              <div class="panel-card">
+                <div class="card-header-row">
+                  <h3>Lokasi GPS Semasa</h3>
+                  <button id="btn-req-location" class="btn btn-primary btn-sm" type="button">📍 Kemas Kini Lokasi</button>
+                </div>
+                <div id="map-container" class="map-box">
+                  <p class="muted">Menunggu koordinat GPS daripada peranti anak...</p>
+                </div>
+                <div id="loc-summary" class="info-list" style="margin-top: 12px;"></div>
+              </div>
+
+              <div class="panel-card">
+                <h3>Sejarah Lokasi Terkini</h3>
+                <div id="loc-history-list" class="log-list"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Modal: Add Child Device / Pairing Instructions -->
+  <div id="pair-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="card-header-row">
+        <h3 id="modal-title">Tambah Telefon Anak Baru</h3>
+        <button id="close-modal-btn" class="btn btn-ghost btn-sm" type="button">✕</button>
+      </div>
+
+      <div id="modal-create-step">
+        <form id="create-device-form" class="form-stack">
+          <label>
+            <span>Nama Anak / Label Peranti</span>
+            <input id="new-device-name" type="text" required placeholder="Contoh: Telefon Aisyah (Samsung A15)" />
+          </label>
+          <button type="submit" class="btn btn-primary btn-full">Jana Kod Pasangan 6 Digit</button>
+        </form>
+      </div>
+
+      <div id="modal-code-step" class="hidden">
+        <p class="muted">Masukkan maklumat berikut di dalam aplikasi <strong>PantauAnak</strong> pada telefon anak:</p>
+
+        <div class="code-box">
+          <span class="tiny muted">KOD PASANGAN (6 DIGIT)</span>
+          <div id="modal-pairing-code" class="pairing-digits">000000</div>
+        </div>
+
+        <div class="hint-box" style="margin-bottom: 14px;">
+          <strong>Alamat Pelayan (Server URL):</strong>
+          <div id="modal-server-urls" class="url-list"></div>
+        </div>
+
+        <ol class="setup-steps">
+          <li>Muat turun dan pasang fail <strong>PantauAnak.apk</strong> di telefon anak.</li>
+          <li>Buka app <strong>PantauAnak</strong>, masukkan Server URL &amp; Kod Pasangan di atas.</li>
+          <li>Benarkan kebenaran <em>Usage Access</em>, <em>Display Over Other Apps</em>, <em>Lokasi</em> &amp; <em>Notifikasi</em>.</li>
+          <li>Status telefon anak akan bertukar <strong>Dalam Talian (Live)</strong> secara automatik!</li>
+        </ol>
+
+        <div class="btn-row" style="margin-top: 16px;">
+          <a id="modal-apk-link" href="/download/PantauAnak.apk" class="btn btn-primary" download>⬇ Muat Turun PantauAnak.apk</a>
+          <button id="modal-regen-btn" class="btn btn-outline" type="button">↻ Jana Kod Baru</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

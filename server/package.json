@@ -1,0 +1,12 @@
+{
+  "name": "pantau-anak-server",
+  "version": "1.0.0",
+  "description": "PantauAnak - Portal & Backend Kawalan Ibu Bapa Masa Nyata",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

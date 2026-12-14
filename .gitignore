@@ -1,0 +1,9 @@
+server/node_modules/
+server/data/
+android-app/build/gen/
+android-app/build/obj/
+android-app/build/dex/
+android-app/build/res.zip
+android-app/build/PantauAnak-unsigned.apk
+android-app/build/*.jks
+.DS_Store
