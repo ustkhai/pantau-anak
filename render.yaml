@@ -3,6 +3,7 @@ services:
     name: pantau-anak
     runtime: docker
     plan: free
+    healthCheckPath: /api/health
     envVars:
       - key: PORT
         value: "3080"
