@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 
-const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
+const DATABASE_URL = (process.env.DATABASE_URL || '').replace(/\s+/g, '');
 const isPg = DATABASE_URL.startsWith('postgres://') || DATABASE_URL.startsWith('postgresql://');
 
 let sqliteDb = null;
