@@ -175,6 +175,10 @@ async function initDb() {
     `);
     try { await pgPool.query("ALTER TABLE policies ADD COLUMN IF NOT EXISTS parent_pin TEXT DEFAULT '1234'"); } catch {}
     try { await pgPool.query("ALTER TABLE policies ADD COLUMN IF NOT EXISTS lock_settings INTEGER DEFAULT 1"); } catch {}
+    try { await pgPool.query("ALTER TABLE policies ADD COLUMN IF NOT EXISTS app_limits_json TEXT DEFAULT '{}'"); } catch {}
+    try { await pgPool.query("ALTER TABLE policies ADD COLUMN IF NOT EXISTS bonus_minutes INTEGER DEFAULT 0"); } catch {}
+    try { await pgPool.query("ALTER TABLE policies ADD COLUMN IF NOT EXISTS bonus_date TEXT DEFAULT ''"); } catch {}
+    try { await pgPool.query("ALTER TABLE devices ADD COLUMN IF NOT EXISTS installed_apps_json TEXT DEFAULT '[]'"); } catch {}
   } else {
     sqliteDb.exec(`
       CREATE TABLE IF NOT EXISTS parents (
@@ -266,6 +270,10 @@ async function initDb() {
     `);
     try { sqliteDb.exec("ALTER TABLE policies ADD COLUMN parent_pin TEXT DEFAULT '1234'"); } catch {}
     try { sqliteDb.exec("ALTER TABLE policies ADD COLUMN lock_settings INTEGER DEFAULT 1"); } catch {}
+    try { sqliteDb.exec("ALTER TABLE policies ADD COLUMN app_limits_json TEXT DEFAULT '{}'"); } catch {}
+    try { sqliteDb.exec("ALTER TABLE policies ADD COLUMN bonus_minutes INTEGER DEFAULT 0"); } catch {}
+    try { sqliteDb.exec("ALTER TABLE policies ADD COLUMN bonus_date TEXT DEFAULT ''"); } catch {}
+    try { sqliteDb.exec("ALTER TABLE devices ADD COLUMN installed_apps_json TEXT DEFAULT '[]'"); } catch {}
   }
 
   const row = await dbGet('SELECT COUNT(*) as c FROM parents');
@@ -408,9 +416,11 @@ const Queries = {
     const p = await dbGet('SELECT * FROM policies WHERE device_id = ?', [deviceId]);
     if (!p) return null;
     let blockedApps = [];
-    try {
-      blockedApps = JSON.parse(p.blocked_apps_json || '[]');
-    } catch {}
+    let appLimits = {};
+    try { blockedApps = JSON.parse(p.blocked_apps_json || '[]'); } catch {}
+    try { appLimits = JSON.parse(p.app_limits_json || '{}'); } catch {}
+    const today = todayStr();
+    const bonusMinutes = p.bonus_date === today ? Number(p.bonus_minutes || 0) : 0;
     return {
       deviceId: p.device_id,
       dailyLimitMinutes: Number(p.daily_limit_minutes),
@@ -418,6 +428,9 @@ const Queries = {
       bedtimeStart: p.bedtime_start,
       bedtimeEnd: p.bedtime_end,
       blockedApps,
+      appLimits,
+      bonusMinutes,
+      bonusDate: bonusMinutes > 0 ? today : '',
       devicePaused: Boolean(Number(p.device_paused)),
       parentPin: p.parent_pin || '1234',
       lockSettings: p.lock_settings !== undefined && p.lock_settings !== null ? Boolean(Number(p.lock_settings)) : true,
@@ -429,6 +442,27 @@ const Queries = {
     const current = await Queries.getPolicy(deviceId);
     if (!current) return null;
     const rawPin = updates.parentPin !== undefined ? String(updates.parentPin).replace(/\D/g, '').slice(0, 8) : current.parentPin;
+
+    let appLimits = current.appLimits || {};
+    if (updates.appLimits && typeof updates.appLimits === 'object' && !Array.isArray(updates.appLimits)) {
+      appLimits = {};
+      for (const [pkg, mins] of Object.entries(updates.appLimits)) {
+        const m = Math.max(0, Math.round(Number(mins) || 0));
+        if (pkg && m > 0) appLimits[pkg] = m;
+      }
+    }
+
+    const today = todayStr();
+    let bonusMinutes = current.bonusMinutes || 0;
+    let bonusDate = bonusMinutes > 0 ? today : '';
+    if (updates.addBonusMinutes !== undefined) {
+      bonusMinutes = Math.max(0, bonusMinutes + Math.round(Number(updates.addBonusMinutes) || 0));
+      bonusDate = bonusMinutes > 0 ? today : '';
+    } else if (updates.bonusMinutes !== undefined) {
+      bonusMinutes = Math.max(0, Math.round(Number(updates.bonusMinutes) || 0));
+      bonusDate = bonusMinutes > 0 ? today : '';
+    }
+
     const next = {
       dailyLimitMinutes:
         updates.dailyLimitMinutes !== undefined ? Math.max(0, Number(updates.dailyLimitMinutes)) : current.dailyLimitMinutes,
@@ -436,6 +470,9 @@ const Queries = {
       bedtimeStart: updates.bedtimeStart || current.bedtimeStart,
       bedtimeEnd: updates.bedtimeEnd || current.bedtimeEnd,
       blockedApps: Array.isArray(updates.blockedApps) ? updates.blockedApps : current.blockedApps,
+      appLimits,
+      bonusMinutes,
+      bonusDate,
       devicePaused: updates.devicePaused !== undefined ? Boolean(updates.devicePaused) : current.devicePaused,
       parentPin: rawPin.length >= 4 ? rawPin : (current.parentPin || '1234'),
       lockSettings: updates.lockSettings !== undefined ? Boolean(updates.lockSettings) : current.lockSettings
@@ -443,7 +480,7 @@ const Queries = {
     const now = Date.now();
     await dbRun(
       `UPDATE policies
-       SET daily_limit_minutes = ?, bedtime_enabled = ?, bedtime_start = ?, bedtime_end = ?, blocked_apps_json = ?, device_paused = ?, parent_pin = ?, lock_settings = ?, updated_at = ?
+       SET daily_limit_minutes = ?, bedtime_enabled = ?, bedtime_start = ?, bedtime_end = ?, blocked_apps_json = ?, app_limits_json = ?, bonus_minutes = ?, bonus_date = ?, device_paused = ?, parent_pin = ?, lock_settings = ?, updated_at = ?
        WHERE device_id = ?`,
       [
         next.dailyLimitMinutes,
@@ -451,6 +488,9 @@ const Queries = {
         next.bedtimeStart,
         next.bedtimeEnd,
         JSON.stringify(next.blockedApps),
+        JSON.stringify(next.appLimits),
+        next.bonusMinutes,
+        next.bonusDate,
         next.devicePaused ? 1 : 0,
         next.parentPin,
         next.lockSettings ? 1 : 0,
@@ -461,6 +501,19 @@ const Queries = {
     return Queries.getPolicy(deviceId);
   },
 
+  async updateInstalledApps(deviceId, apps) {
+    if (!Array.isArray(apps)) return;
+    const clean = apps
+      .filter((a) => a && a.packageName)
+      .slice(0, 400)
+      .map((a) => ({ packageName: String(a.packageName), appName: String(a.appName || a.packageName) }));
+    await dbRun('UPDATE devices SET installed_apps_json = ?, last_seen_at = ? WHERE id = ?', [
+      JSON.stringify(clean),
+      Date.now(),
+      deviceId
+    ]);
+  },
+
   async getDeviceWithPolicy(deviceId) {
     const d = await dbGet('SELECT * FROM devices WHERE id = ?', [deviceId]);
     if (!d) return null;
@@ -469,6 +522,8 @@ const Queries = {
       'SELECT COALESCE(SUM(seconds_used), 0) as total_sec FROM usage_daily WHERE device_id = ? AND date_str = ?',
       [deviceId, today]
     );
+    let installedApps = [];
+    try { installedApps = JSON.parse(d.installed_apps_json || '[]'); } catch {}
     return {
       id: d.id,
       parentId: Number(d.parent_id),
@@ -487,6 +542,7 @@ const Queries = {
       screenSharing: Boolean(Number(d.screen_sharing)),
       lastSeenAt: Number(d.last_seen_at),
       todayUsageSeconds: usageRow ? Number(usageRow.total_sec) : 0,
+      installedApps,
       location:
         d.last_lat !== null && d.last_lng !== null && d.last_lat !== undefined
           ? {

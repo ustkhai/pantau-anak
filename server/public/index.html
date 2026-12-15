@@ -125,7 +125,8 @@
               </div>
               <div class="hero-actions">
                 <button id="btn-toggle-pause" class="btn btn-danger btn-sm" type="button">⏸ Jeda Telefon</button>
-                <button id="btn-ring" class="btn btn-outline btn-sm" type="button">🔔 Peringatan</button>
+                <button id="btn-add-bonus" class="btn btn-soft btn-sm" type="button">🎁 +15m Bonus</button>
+                <button id="btn-ring" class="btn btn-outline btn-sm" type="button">💬 Hantar Mesej</button>
                 <button id="btn-pair-info" class="btn btn-ghost btn-sm" type="button">🔗 Kod Pautan</button>
                 <button id="btn-delete-dev" class="btn btn-ghost btn-sm text-danger" type="button">🗑️</button>
               </div>
@@ -286,20 +287,27 @@
               </div>
 
               <div class="panel-card">
-                <h3>Sekat Aplikasi Tertentu</h3>
-                <p class="muted tiny" style="margin-bottom: 12px;">
-                  Tandakan app yang ingin disekat. Apabila anak cuba membukanya, skrin sekatan PantauAnak akan muncul serta-merta.
+                <div class="card-header-row">
+                  <h3>Sekat &amp; Had Masa Mengikut Aplikasi</h3>
+                  <span id="installed-count-badge" class="pill pill-info">0 app</span>
+                </div>
+                <p class="muted tiny" style="margin-bottom: 10px;">
+                  Sekat terus mana-mana aplikasi atau tetapkan had minit harian khas (cth. YouTube <code>30</code> min, Roblox <code>45</code> min; <code>0</code> = tiada had khas).
                 </p>
-                <div id="popular-apps-grid" class="chip-grid"></div>
 
-                <div class="inline-form" style="margin-top: 14px;">
-                  <input id="custom-pkg-input" type="text" placeholder="Nama pakej lain (cth: com.instagram.android)" />
+                <input id="app-search-input" type="text" placeholder="🔍 Cari nama aplikasi di telefon anak..." style="width:100%;margin-bottom:10px;" />
+
+                <div id="installed-apps-list" class="app-control-list"></div>
+
+                <div class="inline-form" style="margin-top: 12px;">
+                  <input id="custom-pkg-input" type="text" placeholder="Tambah pakej manual (cth: com.instagram.android)" />
                   <button id="btn-add-custom-pkg" class="btn btn-outline btn-sm" type="button">+ Sekat</button>
                 </div>
 
-                <div style="margin-top: 14px;">
-                  <span class="tiny muted">Senarai Pakej Disekat:</span>
-                  <div id="blocked-tags" class="tag-list"></div>
+                <div style="margin-top: 12px;">
+                  <button id="btn-save-apps-policy" class="btn btn-primary btn-full" type="button">
+                    💾 Simpan Sekatan &amp; Had App Sekarang
+                  </button>
                 </div>
               </div>
             </div>

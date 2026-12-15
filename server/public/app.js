@@ -22,6 +22,8 @@
     wsRetryTimer: null,
     serverInfo: null,
     draftBlockedApps: [],
+    draftAppLimits: {},
+    appSearchQuery: '',
     lastMapKey: ''
   };
 
@@ -167,11 +169,15 @@
           renderSelectedDevice();
         } else if (msg.type === 'device_update' && msg.device) {
           const idx = state.devices.findIndex((d) => d.id === msg.device.id);
+          const prevCount = idx >= 0 ? (state.devices[idx].installedApps || []).length : 0;
           if (idx >= 0) state.devices[idx] = msg.device;
           else state.devices.unshift(msg.device);
           renderDeviceList();
           if (state.selectedId === msg.device.id) {
             renderSelectedDevice(false);
+            if ((msg.device.installedApps || []).length !== prevCount) {
+              renderBlockedControls();
+            }
           }
         } else if (msg.type === 'screen_frame' && msg.deviceId === state.selectedId) {
           const img = $('live-screen-img');
@@ -301,9 +307,14 @@
       : 'Telefon anak berada di luar talian';
 
     const usedMin = Math.floor((dev.todayUsageSeconds || 0) / 60);
-    const limitMin = dev.policy ? dev.policy.dailyLimitMinutes : 120;
+    const baseLimit = dev.policy ? dev.policy.dailyLimitMinutes : 120;
+    const bonusMin = dev.policy ? (dev.policy.bonusMinutes || 0) : 0;
+    const limitMin = baseLimit > 0 ? baseLimit + bonusMin : 0;
     $('live-usage-today').textContent = formatDuration(dev.todayUsageSeconds || 0);
-    $('live-limit-text').textContent = limitMin > 0 ? `Had harian: ${limitMin} min` : 'Had harian: Tiada had';
+    $('live-limit-text').textContent =
+      limitMin > 0
+        ? `Had harian: ${baseLimit} min${bonusMin > 0 ? ` (+${bonusMin}m bonus)` : ''}`
+        : 'Had harian: Tiada had';
     const pct = limitMin > 0 ? Math.min(100, Math.round((usedMin / limitMin) * 100)) : 0;
     const bar = $('usage-progress-bar');
     bar.style.width = `${pct}%`;
@@ -352,44 +363,92 @@
     $('policy-parent-pin').value = policy.parentPin || '1234';
     $('policy-lock-settings').checked = policy.lockSettings !== false;
     state.draftBlockedApps = [...(policy.blockedApps || [])];
+    state.draftAppLimits = { ...(policy.appLimits || {}) };
     renderBlockedControls();
   }
 
   function renderBlockedControls() {
-    const grid = $('popular-apps-grid');
-    grid.innerHTML = '';
-    for (const app of POPULAR_APPS) {
-      const isBlocked = state.draftBlockedApps.includes(app.pkg);
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `app-chip ${isBlocked ? 'blocked' : ''}`;
-      btn.textContent = `${isBlocked ? '🚫' : '✓'} ${app.name}`;
-      btn.addEventListener('click', () => {
-        if (state.draftBlockedApps.includes(app.pkg)) {
-          state.draftBlockedApps = state.draftBlockedApps.filter((p) => p !== app.pkg);
+    const dev = getSelectedDevice();
+    const listEl = $('installed-apps-list');
+    if (!listEl) return;
+
+    // Merge installed apps from child phone + popular apps + any custom blocked/limited pkgs
+    const appMap = new Map();
+    if (dev && Array.isArray(dev.installedApps)) {
+      for (const a of dev.installedApps) {
+        if (a.packageName) appMap.set(a.packageName, a.appName || a.packageName);
+      }
+    }
+    for (const a of POPULAR_APPS) {
+      if (!appMap.has(a.pkg)) appMap.set(a.pkg, a.name);
+    }
+    for (const pkg of state.draftBlockedApps) {
+      if (!appMap.has(pkg)) appMap.set(pkg, pkg);
+    }
+    for (const pkg of Object.keys(state.draftAppLimits)) {
+      if (!appMap.has(pkg)) appMap.set(pkg, pkg);
+    }
+
+    const q = (state.appSearchQuery || '').trim().toLowerCase();
+    const entries = [...appMap.entries()]
+      .map(([pkg, name]) => ({
+        pkg,
+        name,
+        blocked: state.draftBlockedApps.includes(pkg),
+        limitMin: Number(state.draftAppLimits[pkg] || 0)
+      }))
+      .filter((item) => !q || item.name.toLowerCase().includes(q) || item.pkg.toLowerCase().includes(q))
+      .sort((a, b) => {
+        if (a.blocked !== b.blocked) return a.blocked ? -1 : 1;
+        if ((a.limitMin > 0) !== (b.limitMin > 0)) return a.limitMin > 0 ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+
+    const badge = $('installed-count-badge');
+    if (badge) badge.textContent = `${appMap.size} app`;
+
+    listEl.innerHTML = '';
+    if (entries.length === 0) {
+      listEl.innerHTML = '<p class="muted tiny">Tiada aplikasi sepadan dengan carian anda.</p>';
+      return;
+    }
+
+    for (const item of entries) {
+      const row = document.createElement('div');
+      row.className = `app-control-row ${item.blocked ? 'is-blocked' : ''}`;
+      row.innerHTML = `
+        <div class="app-control-info">
+          <div class="app-control-name">${escapeHtml(item.name)}</div>
+          <div class="app-control-pkg">${escapeHtml(item.pkg)}</div>
+        </div>
+        <div class="app-control-actions">
+          <input type="number" min="0" max="720" value="${item.limitMin}" title="Had minit sehari (0 = tiada had)" class="app-limit-input" />
+          <span class="tiny muted">min</span>
+          <button type="button" class="btn btn-sm ${item.blocked ? 'btn-danger' : 'btn-outline'}">
+            ${item.blocked ? '🚫 Disekat' : 'Sekat'}
+          </button>
+        </div>
+      `;
+
+      const numInput = row.querySelector('input');
+      numInput.addEventListener('change', () => {
+        const val = Math.max(0, Math.round(Number(numInput.value) || 0));
+        numInput.value = val;
+        if (val > 0) state.draftAppLimits[item.pkg] = val;
+        else delete state.draftAppLimits[item.pkg];
+      });
+
+      const toggleBtn = row.querySelector('button');
+      toggleBtn.addEventListener('click', () => {
+        if (state.draftBlockedApps.includes(item.pkg)) {
+          state.draftBlockedApps = state.draftBlockedApps.filter((p) => p !== item.pkg);
         } else {
-          state.draftBlockedApps.push(app.pkg);
+          state.draftBlockedApps.push(item.pkg);
         }
         renderBlockedControls();
       });
-      grid.appendChild(btn);
-    }
 
-    const tags = $('blocked-tags');
-    tags.innerHTML = '';
-    if (state.draftBlockedApps.length === 0) {
-      tags.innerHTML = '<span class="tiny muted">Tiada aplikasi disekat buat masa ini.</span>';
-      return;
-    }
-    for (const pkg of state.draftBlockedApps) {
-      const span = document.createElement('span');
-      span.className = 'tag';
-      span.innerHTML = `<span>${escapeHtml(pkg)}</span><button type="button" title="Buang">×</button>`;
-      span.querySelector('button').addEventListener('click', () => {
-        state.draftBlockedApps = state.draftBlockedApps.filter((p) => p !== pkg);
-        renderBlockedControls();
-      });
-      tags.appendChild(span);
+      listEl.appendChild(row);
     }
   }
 
@@ -611,7 +670,7 @@
     $('custom-pkg-input').value = '';
   });
 
-  $('btn-save-policy').addEventListener('click', () => {
+  function submitAllPolicy() {
     const dev = getSelectedDevice();
     if (!dev) return;
     const pin = $('policy-parent-pin').value.replace(/\D/g, '');
@@ -626,8 +685,22 @@
       bedtimeEnd: $('policy-bedtime-end').value,
       parentPin: pin,
       lockSettings: $('policy-lock-settings').checked,
-      blockedApps: state.draftBlockedApps
+      blockedApps: state.draftBlockedApps,
+      appLimits: state.draftAppLimits
     });
+  }
+
+  $('btn-save-policy').addEventListener('click', submitAllPolicy);
+  $('btn-save-apps-policy').addEventListener('click', submitAllPolicy);
+  $('app-search-input').addEventListener('input', (e) => {
+    state.appSearchQuery = e.target.value || '';
+    renderBlockedControls();
+  });
+
+  $('btn-add-bonus').addEventListener('click', () => {
+    const dev = getSelectedDevice();
+    if (!dev) return;
+    savePolicyPatch(dev.id, { addBonusMinutes: 15 });
   });
 
   $('btn-toggle-pause').addEventListener('click', () => {
@@ -637,7 +710,11 @@
     savePolicyPatch(dev.id, { devicePaused: paused });
   });
 
-  $('btn-ring').addEventListener('click', () => sendCommand('ring_alert'));
+  $('btn-ring').addEventListener('click', () => {
+    const msg = prompt('Masukkan mesej peringatan untuk anak (biarkan kosong untuk bunyi sahaja):', 'Masa untuk solat / belajar ya!');
+    if (msg === null) return;
+    sendCommand('ring_alert', { message: msg.trim() });
+  });
   $('btn-start-screen').addEventListener('click', () => sendCommand('start_screen_share'));
   $('btn-stop-screen').addEventListener('click', () => {
     sendCommand('stop_screen_share');

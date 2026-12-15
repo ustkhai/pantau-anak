@@ -458,6 +458,17 @@ wss.on('connection', async (ws, req) => {
               break;
             }
 
+            case 'installed_apps': {
+              if (Array.isArray(msg.apps)) {
+                await Queries.updateInstalledApps(deviceId, msg.apps);
+                hub.broadcastToParent(parentId, {
+                  type: 'device_update',
+                  device: await Queries.getDeviceWithPolicy(deviceId)
+                });
+              }
+              break;
+            }
+
             case 'location':
               if (typeof msg.lat === 'number' && typeof msg.lng === 'number') {
                 await Queries.updateLocation(deviceId, msg.lat, msg.lng, msg.accuracy || 0);

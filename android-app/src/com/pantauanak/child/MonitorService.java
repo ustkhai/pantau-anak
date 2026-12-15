@@ -14,6 +14,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.location.LocationListener;
@@ -32,8 +33,10 @@ import android.os.Process;
 import android.provider.Settings;
 import java.net.URLEncoder;
 import java.util.Calendar;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -72,7 +75,11 @@ public class MonitorService extends Service {
     private String bedtimeEnd = "06:30";
     private boolean devicePaused = false;
     private boolean lockSettings = true;
+    private int bonusMinutes = 0;
+    private String bonusDate = "";
     private final Set<String> blockedApps = new HashSet<>();
+    private final Map<String, Integer> appLimits = new HashMap<>();
+    private final Map<String, Long> perAppTodaySeconds = new HashMap<>();
 
     private boolean prevUsageOk = false;
     private boolean prevOverlayOk = false;
@@ -101,6 +108,9 @@ public class MonitorService extends Service {
                 }
                 if (tickCounter % 15 == 1) {
                     syncDailyUsage();
+                }
+                if (tickCounter % 150 == 3) {
+                    syncInstalledApps();
                 }
                 if (tickCounter % 30 == 2) {
                     fetchAndSendLocation();
@@ -248,6 +258,7 @@ public class MonitorService extends Service {
                 public void onOpen() {
                     wsConnected = true;
                     handler.post(() -> {
+                        syncInstalledApps();
                         syncDailyUsage();
                         fetchAndSendLocation();
                         notifyScreenShareStatus(ScreenCaptureService.isRunning, "");
@@ -305,7 +316,8 @@ public class MonitorService extends Service {
                     break;
                 }
                 case "ring_alert": {
-                    triggerParentAlert();
+                    String customMsg = msg.optString("message", "").trim();
+                    triggerParentAlert(customMsg);
                     break;
                 }
             }
@@ -341,20 +353,25 @@ public class MonitorService extends Service {
         } catch (Exception ignored) {}
     }
 
-    private void triggerParentAlert() {
+    private void triggerParentAlert(String customMsg) {
         try {
             Uri tone = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
             Ringtone r = RingtoneManager.getRingtone(getApplicationContext(), tone);
             if (r != null) r.play();
         } catch (Exception ignored) {}
 
+        String body = (customMsg != null && !customMsg.isEmpty())
+            ? customMsg
+            : "Ibu bapa menghantar isyarat peringatan kepada anda.";
+
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         Notification.Builder nb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? new Notification.Builder(this, ALERT_CHANNEL_ID)
             : new Notification.Builder(this);
         Notification notif = nb
-            .setContentTitle("🔔 Peringatan daripada Ibu Bapa")
-            .setContentText("Ibu bapa menghantar isyarat peringatan kepada anda.")
+            .setContentTitle("💬 Mesej daripada Ibu Bapa")
+            .setContentText(body)
+            .setStyle(new Notification.BigTextStyle().bigText(body))
             .setSmallIcon(R.drawable.ic_shield)
             .setAutoCancel(true)
             .build();
@@ -376,12 +393,24 @@ public class MonitorService extends Service {
         bedtimeEnd = p.optString("bedtimeEnd", "06:30");
         devicePaused = p.optBoolean("devicePaused", false);
         lockSettings = p.optBoolean("lockSettings", true);
+        bonusMinutes = p.optInt("bonusMinutes", 0);
+        bonusDate = p.optString("bonusDate", "");
         blockedApps.clear();
         JSONArray arr = p.optJSONArray("blockedApps");
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {
                 String pkg = arr.optString(i, "").trim();
                 if (!pkg.isEmpty()) blockedApps.add(pkg);
+            }
+        }
+        appLimits.clear();
+        JSONObject limObj = p.optJSONObject("appLimits");
+        if (limObj != null) {
+            Iterator<String> keys = limObj.keys();
+            while (keys.hasNext()) {
+                String pkg = keys.next();
+                int mins = limObj.optInt(pkg, 0);
+                if (mins > 0) appLimits.put(pkg, mins);
             }
         }
     }
@@ -399,6 +428,11 @@ public class MonitorService extends Service {
         int battery = getBatteryPercent();
 
         if (screenOn && !lastForegroundPkg.isEmpty()) {
+            if (!lastForegroundPkg.equals(getPackageName())) {
+                long curAppSec = perAppTodaySeconds.containsKey(lastForegroundPkg) ? perAppTodaySeconds.get(lastForegroundPkg) : 0L;
+                perAppTodaySeconds.put(lastForegroundPkg, curAppSec + 2L);
+                todayTotalSeconds += 2L;
+            }
             enforcePolicy(lastForegroundPkg, lastForegroundName);
         }
 
@@ -439,6 +473,17 @@ public class MonitorService extends Service {
             || pkg.equals("com.google.android.permissioncontroller")
             || pkg.equals("com.android.permissioncontroller");
 
+        Calendar calNow = Calendar.getInstance();
+        String todayDateStr = String.format(
+            Locale.US, "%04d-%02d-%02d",
+            calNow.get(Calendar.YEAR), calNow.get(Calendar.MONTH) + 1, calNow.get(Calendar.DAY_OF_MONTH)
+        );
+        int effectiveDailyLimit = dailyLimitMinutes > 0
+            ? dailyLimitMinutes + (todayDateStr.equals(bonusDate) ? bonusMinutes : 0)
+            : 0;
+        Integer perAppLimitMin = appLimits.get(pkg);
+        long appUsedSec = perAppTodaySeconds.containsKey(pkg) ? perAppTodaySeconds.get(pkg) : 0L;
+
         if (isProtectedSettingsPkg && lockSettings && System.currentTimeMillis() > settingsUnlockedUntilMs) {
             blockTitle = "Tetapan Dikunci oleh Ibu Bapa";
             blockReason = "Akses kepada Tetapan & Kebenaran peranti memerlukan PIN Ibu Bapa.";
@@ -449,12 +494,15 @@ public class MonitorService extends Service {
         } else if (bedtimeEnabled && isCurrentlyBedtime()) {
             blockTitle = "Waktu Tidur Aktif";
             blockReason = "Waktu tidur (" + bedtimeStart + " – " + bedtimeEnd + ") sedang berkuat kuasa.";
-        } else if (dailyLimitMinutes > 0 && (todayTotalSeconds / 60) >= dailyLimitMinutes) {
+        } else if (effectiveDailyLimit > 0 && (todayTotalSeconds / 60) >= effectiveDailyLimit) {
             blockTitle = "Had Masa Skrin Tamat";
-            blockReason = "Had masa skrin harian (" + dailyLimitMinutes + " minit) telah dicapai.";
+            blockReason = "Had masa skrin harian (" + effectiveDailyLimit + " minit) telah dicapai.";
         } else if (blockedApps.contains(pkg)) {
             blockTitle = "Aplikasi Disekat";
             blockReason = "Akses kepada " + appName + " disekat oleh ibu bapa.";
+        } else if (perAppLimitMin != null && perAppLimitMin > 0 && (appUsedSec / 60) >= perAppLimitMin) {
+            blockTitle = "Had Masa Aplikasi Tamat";
+            blockReason = "Had penggunaan harian untuk " + appName + " (" + perAppLimitMin + " minit) telah tamat.";
         }
 
         if (blockTitle != null) {
@@ -586,6 +634,8 @@ public class MonitorService extends Service {
         for (Map.Entry<String, Long> entry : totals.entrySet()) {
             long sec = entry.getValue() / 1000L;
             sumSec += sec;
+            long prevApp = perAppTodaySeconds.containsKey(entry.getKey()) ? perAppTodaySeconds.get(entry.getKey()) : 0L;
+            perAppTodaySeconds.put(entry.getKey(), Math.max(prevApp, sec));
             try {
                 JSONObject item = new JSONObject();
                 item.put("packageName", entry.getKey());
@@ -594,7 +644,7 @@ public class MonitorService extends Service {
                 arr.put(item);
             } catch (Exception ignored) {}
         }
-        todayTotalSeconds = sumSec;
+        todayTotalSeconds = Math.max(todayTotalSeconds, sumSec);
 
         if (wsClient != null && wsClient.isOpen() && arr.length() > 0) {
             try {
@@ -609,6 +659,41 @@ public class MonitorService extends Service {
                 wsClient.sendText(payload.toString());
             } catch (Exception ignored) {}
         }
+    }
+
+    private void syncInstalledApps() {
+        if (wsClient == null || !wsClient.isOpen()) return;
+        new Thread(() -> {
+            try {
+                PackageManager pm = getPackageManager();
+                Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
+                mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> resolved = pm.queryIntentActivities(mainIntent, 0);
+                Map<String, String> unique = new HashMap<>();
+                for (ResolveInfo ri : resolved) {
+                    if (ri.activityInfo == null) continue;
+                    String pkg = ri.activityInfo.packageName;
+                    if (pkg == null || pkg.equals(getPackageName())) continue;
+                    if (!unique.containsKey(pkg)) {
+                        CharSequence lbl = ri.loadLabel(pm);
+                        unique.put(pkg, (lbl != null && lbl.length() > 0) ? lbl.toString() : pkg);
+                    }
+                }
+                JSONArray arr = new JSONArray();
+                for (Map.Entry<String, String> e : unique.entrySet()) {
+                    JSONObject item = new JSONObject();
+                    item.put("packageName", e.getKey());
+                    item.put("appName", e.getValue());
+                    arr.put(item);
+                }
+                JSONObject payload = new JSONObject();
+                payload.put("type", "installed_apps");
+                payload.put("apps", arr);
+                if (wsClient != null && wsClient.isOpen()) {
+                    wsClient.sendText(payload.toString());
+                }
+            } catch (Exception ignored) {}
+        }, "PantauAppsSync").start();
     }
 
     private String getAppLabel(String pkg) {

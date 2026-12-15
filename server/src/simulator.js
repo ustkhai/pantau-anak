@@ -74,6 +74,10 @@ class DeviceSimulator {
     };
 
     await Queries.setDeviceOnline(deviceId, true);
+    await Queries.updateInstalledApps(
+      deviceId,
+      DEMO_APPS.map((a) => ({ packageName: a.pkg, appName: a.name }))
+    );
     await Queries.updateLocation(deviceId, state.lat, state.lng, 12);
     this.hub.broadcastToParent(state.parentId, {
       type: 'device_update',
