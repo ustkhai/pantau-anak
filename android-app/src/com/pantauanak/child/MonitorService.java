@@ -1,6 +1,7 @@
 package com.pantauanak.child;
 
 import android.Manifest;
+import android.app.AlarmManager;
 import android.app.AppOpsManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -61,6 +62,7 @@ public class MonitorService extends Service {
     private static final int ALERT_NOTIF_ID = 105;
 
     private static volatile MonitorService instance;
+    public static volatile boolean isServiceRunning = false;
     public static volatile boolean wsConnected = false;
     public static volatile long settingsUnlockedUntilMs = 0L;
 
@@ -182,10 +184,12 @@ public class MonitorService extends Service {
     public void onCreate() {
         super.onCreate();
         instance = this;
+        isServiceRunning = true;
         handler = new Handler(Looper.getMainLooper());
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         loadCachedPolicy();
         startForegroundSafe();
+        KeepAliveJobService.schedule(this);
         setupLocationUpdates();
         connectWebSocket();
         handler.postDelayed(pollRunnable, 1200);
@@ -212,8 +216,18 @@ public class MonitorService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        if (Prefs.isPaired(this)) {
+            scheduleImmediateRestart();
+            KeepAliveJobService.schedule(this);
+        }
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public void onDestroy() {
         destroyed = true;
+        isServiceRunning = false;
         wsConnected = false;
         instance = null;
         hideLockOverlay();
@@ -223,7 +237,28 @@ public class MonitorService extends Service {
         if (locationManager != null) {
             try { locationManager.removeUpdates(locationListener); } catch (Exception ignored) {}
         }
+        if (Prefs.isPaired(this)) {
+            scheduleImmediateRestart();
+        }
         super.onDestroy();
+    }
+
+    private void scheduleImmediateRestart() {
+        try {
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            Intent intent = new Intent(getApplicationContext(), RestartReceiver.class);
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                : PendingIntent.FLAG_UPDATE_CURRENT;
+            PendingIntent pi = PendingIntent.getBroadcast(getApplicationContext(), 9901, intent, flags);
+            long triggerAt = System.currentTimeMillis() + 2000L;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+            } else {
+                am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+            }
+        } catch (Exception ignored) {}
     }
 
     private void startForegroundSafe() {

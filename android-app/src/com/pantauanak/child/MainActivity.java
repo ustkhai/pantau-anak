@@ -12,6 +12,7 @@ import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.Process;
 import android.provider.Settings;
 import android.text.InputType;
@@ -55,6 +56,7 @@ public class MainActivity extends Activity {
     private TextView statusOverlay;
     private TextView statusLocation;
     private TextView statusNotif;
+    private TextView statusBattery;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -78,6 +80,7 @@ public class MainActivity extends Activity {
         statusOverlay = findViewById(R.id.status_overlay);
         statusLocation = findViewById(R.id.status_location);
         statusNotif = findViewById(R.id.status_notif);
+        statusBattery = findViewById(R.id.status_battery);
 
         String savedUrl = Prefs.getServerUrl(this);
         if (!savedUrl.isEmpty()) {
@@ -125,6 +128,18 @@ public class MainActivity extends Activity {
                     requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF);
                 } else {
                     Toast.makeText(this, "Notifikasi sudah aktif.", Toast.LENGTH_SHORT).show();
+                }
+            }));
+
+        findViewById(R.id.btn_perm_battery).setOnClickListener(v ->
+            runPermissionAction(hasBatteryUnrestricted(), () -> {
+                MonitorService.unlockSettingsFor(180_000L);
+                try {
+                    Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                } catch (Exception e) {
+                    startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
                 }
             }));
 
@@ -182,6 +197,7 @@ public class MainActivity extends Activity {
         setPermBadge(statusOverlay, Settings.canDrawOverlays(this));
         setPermBadge(statusLocation, hasLocationPerm());
         setPermBadge(statusNotif, hasNotifPerm());
+        setPermBadge(statusBattery, hasBatteryUnrestricted());
     }
 
     private void setPermBadge(TextView tv, boolean granted) {
@@ -209,6 +225,15 @@ public class MainActivity extends Activity {
             return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
         }
         return true;
+    }
+
+    private boolean hasBatteryUnrestricted() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private void doPair() {
@@ -319,6 +344,7 @@ public class MainActivity extends Activity {
     }
 
     private void doUnpair() {
+        KeepAliveJobService.cancel(this);
         Intent stopScreen = new Intent(this, ScreenCaptureService.class);
         stopScreen.setAction(ScreenCaptureService.ACTION_STOP);
         startService(stopScreen);

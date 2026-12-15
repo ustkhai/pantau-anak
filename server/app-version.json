@@ -1,5 +1,5 @@
 {
-  "versionCode": 7,
-  "versionName": "1.5.0",
-  "notes": "Baiki GPS (sokong FUSED/Wi-Fi dalam bangunan + Google Maps di portal) & Mesej Skrin Penuh 2-hala yang membolehkan anak membalas terus."
+  "versionCode": 8,
+  "versionName": "1.5.1",
+  "notes": "Auto-sambung semula apabila anak tekan Clean/Tutup Semua (stopWithTask=false, RestartReceiver, JobScheduler watchdog) + tetapan Kekal Aktif Latar Belakang (#5)."
 }
