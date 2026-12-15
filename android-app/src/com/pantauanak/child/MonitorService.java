@@ -43,7 +43,11 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Calendar;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -145,13 +149,45 @@ public class MonitorService extends Service {
 
     public static void sendChildReply(String text) {
         MonitorService svc = instance;
-        if (svc == null || svc.wsClient == null || !svc.wsClient.isOpen() || text == null || text.trim().isEmpty()) return;
-        try {
-            JSONObject obj = new JSONObject();
-            obj.put("type", "child_reply");
-            obj.put("message", text.trim());
-            svc.wsClient.sendText(obj.toString());
-        } catch (Exception ignored) {}
+        if (svc == null || text == null || text.trim().isEmpty()) return;
+        final String clean = text.trim();
+
+        // 1. Send via live WebSocket (background sendExecutor)
+        if (svc.wsClient != null && svc.wsClient.isOpen()) {
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("type", "child_reply");
+                obj.put("message", clean);
+                if (svc.wsClient.sendText(obj.toString())) {
+                    return;
+                }
+            } catch (Exception ignored) {}
+        }
+
+        // 2. Fallback via HTTPS POST so child replies are never lost even if WS is reconnecting
+        final Context ctx = svc.getApplicationContext();
+        new Thread(() -> {
+            try {
+                String serverUrl = Prefs.getServerUrl(ctx);
+                String token = Prefs.getDeviceToken(ctx);
+                if (serverUrl.isEmpty() || token.isEmpty()) return;
+                URL url = new URL(serverUrl + "/api/device/reply");
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setDoOutput(true);
+                JSONObject body = new JSONObject();
+                body.put("deviceToken", token);
+                body.put("message", clean);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                conn.getResponseCode();
+                conn.disconnect();
+            } catch (Exception ignored) {}
+        }, "PantauReplyFallback").start();
     }
 
     public static void sendScreenFrame(String base64Jpeg, int width, int height) {
@@ -204,7 +240,7 @@ public class MonitorService extends Service {
         startForegroundSafe();
         setupLocationUpdates();
         fetchAndSendLocation();
-        if (wsClient == null || !wsClient.isOpen()) {
+        if (wsClient == null || !wsClient.isActive()) {
             connectWebSocket();
         }
         return START_STICKY;
@@ -316,6 +352,7 @@ public class MonitorService extends Service {
 
     private void connectWebSocket() {
         if (destroyed || !Prefs.isPaired(this)) return;
+        if (wsClient != null && wsClient.isActive()) return;
         try {
             String baseUrl = Prefs.getServerUrl(this);
             String token = Prefs.getDeviceToken(this);

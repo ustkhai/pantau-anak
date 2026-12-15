@@ -12,10 +12,13 @@ import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import javax.net.ssl.SSLSocketFactory;
 
 /**
- * Lightweight RFC 6455 WebSocket client supporting ws:// and wss:// with zero external dependencies.
+ * Lightweight RFC 6455 WebSocket client supporting ws:// and wss:// with background write queue
+ * so sendText() is 100% safe to call from the Android Main UI thread.
  */
 public class WebSocketClient {
     public interface Listener {
@@ -28,7 +31,9 @@ public class WebSocketClient {
     private final Listener listener;
     private final SecureRandom random = new SecureRandom();
     private final Object writeLock = new Object();
+    private final ExecutorService sendExecutor = Executors.newSingleThreadExecutor();
 
+    private volatile boolean connecting = false;
     private volatile boolean open = false;
     private volatile boolean closed = false;
     private Socket socket;
@@ -43,7 +48,12 @@ public class WebSocketClient {
         return open && !closed;
     }
 
+    public boolean isActive() {
+        return (connecting || open) && !closed;
+    }
+
     public void connectAsync() {
+        connecting = true;
         Thread t = new Thread(this::runLoop, "PantauWS");
         t.setDaemon(true);
         t.start();
@@ -66,7 +76,7 @@ public class WebSocketClient {
                 socket = SSLSocketFactory.getDefault().createSocket(host, port);
             } else {
                 socket = new Socket();
-                socket.connect(new InetSocketAddress(host, port), 10000);
+                socket.connect(new InetSocketAddress(host, port), 12000);
             }
             socket.setTcpNoDelay(true);
 
@@ -95,16 +105,15 @@ public class WebSocketClient {
             if (statusLine == null || !statusLine.contains("101")) {
                 throw new IOException("Handshake gagal: " + statusLine);
             }
-            // Skip remaining HTTP headers
             String header;
             while ((header = readLine(in)) != null && !header.isEmpty()) {
                 // ignore
             }
 
+            connecting = false;
             open = true;
             if (listener != null) listener.onOpen();
 
-            // Read frames
             while (!closed) {
                 int b0 = in.read();
                 if (b0 == -1) break;
@@ -138,33 +147,45 @@ public class WebSocketClient {
                     }
                 }
 
-                if (opcode == 0x1) { // Text
+                if (opcode == 0x1) {
                     String text = new String(payload, StandardCharsets.UTF_8);
                     if (listener != null) listener.onMessage(text);
-                } else if (opcode == 0x8) { // Close
+                } else if (opcode == 0x8) {
                     break;
-                } else if (opcode == 0x9) { // Ping -> reply Pong
-                    sendFrame(0xA, payload);
+                } else if (opcode == 0x9) {
+                    final byte[] pongPayload = payload;
+                    sendExecutor.execute(() -> {
+                        try { sendFrame(0xA, pongPayload); } catch (Exception ignored) {}
+                    });
                 }
             }
         } catch (Exception e) {
+            connecting = false;
             if (!closed && listener != null) {
                 listener.onClose(e.getMessage() != null ? e.getMessage() : "Terputus");
             }
             closeQuietly();
             return;
         }
+        connecting = false;
         closeQuietly();
         if (listener != null) listener.onClose("Ditutup");
     }
 
+    /** Safe to call from any thread (including Android Main UI thread). */
     public boolean sendText(String text) {
         if (!isOpen() || text == null) return false;
         try {
-            sendFrame(0x1, text.getBytes(StandardCharsets.UTF_8));
+            sendExecutor.execute(() -> {
+                if (!isOpen()) return;
+                try {
+                    sendFrame(0x1, text.getBytes(StandardCharsets.UTF_8));
+                } catch (Exception e) {
+                    close();
+                }
+            });
             return true;
-        } catch (IOException e) {
-            close();
+        } catch (Exception e) {
             return false;
         }
     }
@@ -200,12 +221,15 @@ public class WebSocketClient {
 
     public void close() {
         closed = true;
+        connecting = false;
         open = false;
         closeQuietly();
+        try { sendExecutor.shutdownNow(); } catch (Exception ignored) {}
     }
 
     private void closeQuietly() {
         open = false;
+        connecting = false;
         try {
             if (socket != null) socket.close();
         } catch (Exception ignored) {}

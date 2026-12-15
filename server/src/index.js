@@ -250,6 +250,28 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, result);
     }
 
+    // Reliable HTTP fallback for child replies (in addition to live WebSocket)
+    if (pathname === '/api/device/reply' && req.method === 'POST') {
+      const { deviceToken, message } = await readJsonBody(req);
+      const dev = deviceToken ? await Queries.getDeviceByToken(deviceToken) : null;
+      if (!dev) return sendJson(res, 401, { error: 'Token peranti tidak sah.' });
+      const replyText = String(message || '').trim();
+      if (!replyText) return sendJson(res, 400, { error: 'Mesej kosong.' });
+      const saved = await Queries.addMessage(dev.id, 'child', replyText);
+      await Queries.addLog(dev.id, 'message', '', dev.name, `Balasan anak: ${replyText}`);
+      hub.broadcastToParent(Number(dev.parent_id), {
+        type: 'chat_message',
+        deviceId: dev.id,
+        message: saved
+      });
+      hub.broadcastToParent(Number(dev.parent_id), {
+        type: 'alert',
+        deviceId: dev.id,
+        message: `💬 Balasan daripada ${dev.name}: "${replyText}"`
+      });
+      return sendJson(res, 200, { ok: true, message: saved });
+    }
+
     if (pathname === '/api/devices' && req.method === 'GET') {
       const auth = await requireParent(req, res);
       if (!auth) return;

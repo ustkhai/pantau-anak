@@ -1,5 +1,5 @@
 {
-  "versionCode": 8,
-  "versionName": "1.5.1",
-  "notes": "Auto-sambung semula apabila anak tekan Clean/Tutup Semua (stopWithTask=false, RestartReceiver, JobScheduler watchdog) + tetapan Kekal Aktif Latar Belakang (#5)."
+  "versionCode": 9,
+  "versionName": "1.6.0",
+  "notes": "Pembaikan kritikal: penghantaran WebSocket latar belakang (selesaikan isu balasan anak, peta GPS & laporan app yang disekat oleh Android NetworkOnMainThreadException) + HTTP fallback."
 }

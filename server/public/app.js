@@ -190,8 +190,14 @@
           $('btn-stop-screen').classList.remove('hidden');
         } else if (msg.type === 'usage_updated' && msg.deviceId === state.selectedId) {
           renderUsageReport(msg.report);
-        } else if (msg.type === 'chat_message' && msg.deviceId === state.selectedId && msg.message) {
-          appendChatMessage(msg.message);
+        } else if (msg.type === 'chat_message' && msg.message) {
+          if (msg.deviceId === state.selectedId) {
+            appendChatMessage(msg.message);
+          }
+          if (msg.message.sender === 'child' && (state.activeTab !== 'messages' || msg.deviceId !== state.selectedId)) {
+            const tabBtn = document.querySelector('.sub-tab[data-tab="messages"]');
+            if (tabBtn) tabBtn.textContent = '💬 Mesej Anak 🔴';
+          }
         } else if (msg.type === 'alert') {
           showToast(`🛡️ ${msg.message}`);
           if (msg.deviceId === state.selectedId && state.activeTab === 'usage') {
@@ -690,6 +696,8 @@
         } else if (tab === 'location') {
           loadLocations(dev.id);
         } else if (tab === 'messages') {
+          const tabBtn = document.querySelector('.sub-tab[data-tab="messages"]');
+          if (tabBtn) tabBtn.textContent = '💬 Mesej Anak';
           loadMessages(dev.id);
         }
       }
