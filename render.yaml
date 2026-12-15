@@ -1,3 +1,9 @@
+databases:
+  - name: pantau-anak-db
+    plan: free
+    databaseName: pantau_anak
+    user: pantau_anak
+
 services:
   - type: web
     name: pantau-anak
@@ -7,3 +13,7 @@ services:
     envVars:
       - key: PORT
         value: "3080"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: pantau-anak-db
+          property: connectionString

@@ -10,7 +10,12 @@ let pgPool = null;
 
 if (isPg) {
   const { Pool } = require('pg');
-  const needsSsl = !DATABASE_URL.includes('localhost') && !DATABASE_URL.includes('127.0.0.1') && !DATABASE_URL.includes('sslmode=disable');
+  let host = '';
+  try { host = new URL(DATABASE_URL).hostname; } catch {}
+  const isInternalHost = !host.includes('.') || host === 'localhost' || host === '127.0.0.1';
+  const forceSsl = DATABASE_URL.includes('sslmode=require') || DATABASE_URL.includes('sslmode=verify');
+  const disableSsl = DATABASE_URL.includes('sslmode=disable');
+  const needsSsl = forceSsl || (!disableSsl && !isInternalHost);
   pgPool = new Pool({
     connectionString: DATABASE_URL,
     ssl: needsSsl ? { rejectUnauthorized: false } : undefined,
