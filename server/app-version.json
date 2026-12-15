@@ -1,5 +1,5 @@
 {
-  "versionCode": 10,
-  "versionName": "1.6.1",
-  "notes": "Auto-bangun semula ~1 minit apabila dihentikan dari Active Apps Stop + amaran segera ke portal ibu bapa apabila sambungan terputus/dihentikan."
+  "versionCode": 11,
+  "versionName": "1.7.0",
+  "notes": "Tambah Pentadbir Peranti rasmi Android (Device Admin #6) untuk menghalang anak memadam (Uninstall) PantauAnak + amaran cubaan nyahaktif ke portal."
 }

@@ -923,6 +923,13 @@ public class MonitorService extends Service {
         prevLocOk = locOk;
     }
 
+    public static void sendTamperAlertPublic(String reason) {
+        MonitorService svc = instance;
+        if (svc != null) {
+            svc.sendTamperAlert(reason);
+        }
+    }
+
     private void sendTamperAlert(String reason) {
         if (wsClient == null || !wsClient.isOpen()) return;
         try {

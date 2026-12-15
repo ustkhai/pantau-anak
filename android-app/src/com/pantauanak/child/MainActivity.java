@@ -4,6 +4,8 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.AppOpsManager;
+import android.app.admin.DevicePolicyManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -57,6 +59,8 @@ public class MainActivity extends Activity {
     private TextView statusLocation;
     private TextView statusNotif;
     private TextView statusBattery;
+    private TextView statusAdmin;
+    private Button btnPermAdmin;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,6 +85,8 @@ public class MainActivity extends Activity {
         statusLocation = findViewById(R.id.status_location);
         statusNotif = findViewById(R.id.status_notif);
         statusBattery = findViewById(R.id.status_battery);
+        statusAdmin = findViewById(R.id.status_admin);
+        btnPermAdmin = findViewById(R.id.btn_perm_admin);
 
         String savedUrl = Prefs.getServerUrl(this);
         if (!savedUrl.isEmpty()) {
@@ -143,6 +149,24 @@ public class MainActivity extends Activity {
                 }
             }));
 
+        btnPermAdmin.setOnClickListener(v -> {
+            if (isDeviceAdminActive()) {
+                requireParentPin("Nyahaktifkan Pentadbir Peranti", () -> {
+                    deactivateDeviceAdmin();
+                    Toast.makeText(this, "Pentadbir Peranti dimatikan. App kini boleh dipadam.", Toast.LENGTH_LONG).show();
+                    btnPermAdmin.postDelayed(this::refreshUI, 300);
+                });
+            } else {
+                MonitorService.unlockSettingsFor(180_000L);
+                ComponentName comp = new ComponentName(this, PantauDeviceAdminReceiver.class);
+                Intent i = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
+                i.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, comp);
+                i.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                    "Mengaktifkan Pentadbir Peranti menghalang anak daripada memadam aplikasi PantauAnak tanpa kebenaran ibu bapa.");
+                startActivity(i);
+            }
+        });
+
         if (Prefs.isPaired(this)) {
             startMonitorService();
         }
@@ -198,6 +222,11 @@ public class MainActivity extends Activity {
         setPermBadge(statusLocation, hasLocationPerm());
         setPermBadge(statusNotif, hasNotifPerm());
         setPermBadge(statusBattery, hasBatteryUnrestricted());
+
+        boolean adminActive = isDeviceAdminActive();
+        statusAdmin.setText(adminActive ? "✓ Dilindungi (Tidak boleh dipadam)" : "⚠ Belum aktif (halang anak padam app)");
+        statusAdmin.setTextColor(adminActive ? 0xFF4ADE80 : 0xFFFBBF24);
+        btnPermAdmin.setText(adminActive ? "Matikan (PIN)" : "Aktifkan");
     }
 
     private void setPermBadge(TextView tv, boolean granted) {
@@ -234,6 +263,26 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private boolean isDeviceAdminActive() {
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) getSystemService(Context.DEVICE_POLICY_SERVICE);
+            ComponentName comp = new ComponentName(this, PantauDeviceAdminReceiver.class);
+            return dpm != null && dpm.isAdminActive(comp);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void deactivateDeviceAdmin() {
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) getSystemService(Context.DEVICE_POLICY_SERVICE);
+            ComponentName comp = new ComponentName(this, PantauDeviceAdminReceiver.class);
+            if (dpm != null && dpm.isAdminActive(comp)) {
+                dpm.removeActiveAdmin(comp);
+            }
+        } catch (Exception ignored) {}
     }
 
     private void doPair() {
@@ -345,6 +394,7 @@ public class MainActivity extends Activity {
 
     private void doUnpair() {
         KeepAliveJobService.cancel(this);
+        deactivateDeviceAdmin();
         Intent stopScreen = new Intent(this, ScreenCaptureService.class);
         stopScreen.setAction(ScreenCaptureService.ACTION_STOP);
         startService(stopScreen);
@@ -521,6 +571,24 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         refreshUI();
+        btnPermAdmin.setOnClickListener(v -> {
+            if (isDeviceAdminActive()) {
+                requireParentPin("Nyahaktifkan Pentadbir Peranti", () -> {
+                    deactivateDeviceAdmin();
+                    Toast.makeText(this, "Pentadbir Peranti dimatikan. App kini boleh dipadam.", Toast.LENGTH_LONG).show();
+                    btnPermAdmin.postDelayed(this::refreshUI, 300);
+                });
+            } else {
+                MonitorService.unlockSettingsFor(180_000L);
+                ComponentName comp = new ComponentName(this, PantauDeviceAdminReceiver.class);
+                Intent i = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
+                i.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, comp);
+                i.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                    "Mengaktifkan Pentadbir Peranti menghalang anak daripada memadam aplikasi PantauAnak tanpa kebenaran ibu bapa.");
+                startActivity(i);
+            }
+        });
+
         if (Prefs.isPaired(this)) {
             startMonitorService();
         }
