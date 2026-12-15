@@ -1,5 +1,5 @@
 {
-  "versionCode": 11,
-  "versionName": "1.7.0",
-  "notes": "Tambah Pentadbir Peranti rasmi Android (Device Admin #6) untuk menghalang anak memadam (Uninstall) PantauAnak + amaran cubaan nyahaktif ke portal."
+  "versionCode": 12,
+  "versionName": "1.7.1",
+  "notes": "Tambah kebenaran Lokasi Latar Belakang (Allow all the time) untuk telefon Android 14 (TECNO/HiOS), baca PASSIVE provider & amaran jika suis GPS dimatikan."
 }

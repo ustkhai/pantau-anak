@@ -461,7 +461,7 @@ public class MonitorService extends Service {
                     break;
                 }
                 case "request_location": {
-                    fetchAndSendLocation();
+                    fetchAndSendLocation(true);
                     break;
                 }
                 case "ring_alert": {
@@ -1138,18 +1138,40 @@ public class MonitorService extends Service {
         } catch (SecurityException ignored) {}
     }
 
+    public static void triggerLocationFromForeground() {
+        MonitorService svc = instance;
+        if (svc != null && svc.handler != null) {
+            svc.handler.post(() -> svc.fetchAndSendLocation(false));
+        }
+    }
+
     private void fetchAndSendLocation() {
-        if (!hasLocationPermission()) return;
+        fetchAndSendLocation(false);
+    }
+
+    private void fetchAndSendLocation(boolean reportErrorToParent) {
+        if (!hasLocationPermission()) {
+            if (reportErrorToParent) {
+                sendTamperAlert("Kebenaran #3 Lokasi GPS belum diaktifkan pada telefon anak.");
+            }
+            return;
+        }
         try {
             if (locationManager == null) {
                 locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
             }
             if (locationManager == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !locationManager.isLocationEnabled()) {
+                if (reportErrorToParent) {
+                    sendTamperAlert("Suis Location (GPS) pada telefon anak sedang DIMATIKAN (OFF). Sila hidupkan Location.");
+                }
+                return;
+            }
             if (!locationRegistered) setupLocationUpdates();
 
-            // 1. Immediately send best cached location (if any)
+            // 1. Immediately send best cached location (including PASSIVE_PROVIDER)
             Location best = null;
-            for (String p : locationManager.getProviders(true)) {
+            for (String p : locationManager.getAllProviders()) {
                 try {
                     Location l = locationManager.getLastKnownLocation(p);
                     if (l != null && (best == null || l.getTime() > best.getTime())) {

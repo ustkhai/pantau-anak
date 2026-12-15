@@ -119,12 +119,22 @@ public class MainActivity extends Activity {
             }));
 
         findViewById(R.id.btn_perm_location).setOnClickListener(v ->
-            runPermissionAction(hasLocationPerm(), () -> {
+            runPermissionAction(hasFullLocationPerm(), () -> {
                 MonitorService.unlockSettingsFor(180_000L);
-                requestPermissions(new String[]{
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                }, REQ_LOCATION);
+                if (!hasLocationPerm()) {
+                    requestPermissions(new String[]{
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    }, REQ_LOCATION);
+                } else if (Build.VERSION.SDK_INT >= 29 && !hasBackgroundLocationPerm()) {
+                    requestPermissions(new String[]{
+                        Manifest.permission.ACCESS_BACKGROUND_LOCATION
+                    }, REQ_LOCATION);
+                } else {
+                    Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                }
             }));
 
         findViewById(R.id.btn_perm_notif).setOnClickListener(v ->
@@ -184,6 +194,9 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshUI();
+        if (Prefs.isPaired(this) && hasLocationPerm()) {
+            MonitorService.triggerLocationFromForeground();
+        }
     }
 
     private void handleIncomingIntent(Intent intent) {
@@ -219,7 +232,16 @@ public class MainActivity extends Activity {
         // Permissions checklist
         setPermBadge(statusUsage, hasUsageAccess());
         setPermBadge(statusOverlay, Settings.canDrawOverlays(this));
-        setPermBadge(statusLocation, hasLocationPerm());
+        if (hasFullLocationPerm()) {
+            statusLocation.setText("✓ Dibenarkan (Sepanjang masa)");
+            statusLocation.setTextColor(0xFF4ADE80);
+        } else if (hasLocationPerm()) {
+            statusLocation.setText("⚠ Pilih 'Allow all the time' (Sepanjang masa)");
+            statusLocation.setTextColor(0xFFFBBF24);
+        } else {
+            statusLocation.setText("⚠ Perlu tetapan");
+            statusLocation.setTextColor(0xFFFBBF24);
+        }
         setPermBadge(statusNotif, hasNotifPerm());
         setPermBadge(statusBattery, hasBatteryUnrestricted());
 
@@ -247,6 +269,17 @@ public class MainActivity extends Activity {
     private boolean hasLocationPerm() {
         return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
             || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasBackgroundLocationPerm() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            return checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private boolean hasFullLocationPerm() {
+        return hasLocationPerm() && hasBackgroundLocationPerm();
     }
 
     private boolean hasNotifPerm() {
