@@ -1,5 +1,5 @@
 {
-  "versionCode": 5,
-  "versionName": "1.4.0",
-  "notes": "Baiki kunci/sekatan app guna System Overlay segera (berkesan pada semua Android 10-15) & Mod Tunggu Sedia Skrin (izin 1 kali sahaja sepanjang sesi)."
+  "versionCode": 6,
+  "versionName": "1.4.1",
+  "notes": "Kunci butang henti kongsi skrin dengan PIN Ibu Bapa (tiada butang henti terus di notifikasi) + butang Semak & Kemas Kini App."
 }

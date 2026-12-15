@@ -111,12 +111,13 @@ public class ScreenCaptureService extends Service {
             nm.createNotificationChannel(ch);
         }
 
-        Intent stopIntent = new Intent(this, ScreenCaptureService.class);
-        stopIntent.setAction(ACTION_STOP);
+        // Tapping notification opens MainActivity (stopping session requires Parent PIN inside MainActivity)
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         int piFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
             ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
             : PendingIntent.FLAG_UPDATE_CURRENT;
-        PendingIntent stopPi = PendingIntent.getService(this, 1, stopIntent, piFlags);
+        PendingIntent openPi = PendingIntent.getActivity(this, 2, openIntent, piFlags);
 
         Notification.Builder nb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
             ? new Notification.Builder(this, CHANNEL_ID)
@@ -126,15 +127,15 @@ public class ScreenCaptureService extends Service {
             ? "PantauAnak: Skrin Sedang Dilihat"
             : "PantauAnak: Skrin Sedia (Mod Tunggu Sedia)";
         String text = streaming
-            ? "Ibu bapa sedang melihat paparan skrin secara langsung."
-            : "Kebenaran skrin aktif — tiada data dihantar sehingga diminta ibu bapa.";
+            ? "Ibu bapa sedang melihat paparan skrin (Kunci PIN Ibu Bapa aktif)."
+            : "Kebenaran skrin aktif — sedia apabila diminta ibu bapa.";
 
         return nb
             .setContentTitle(title)
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_shield)
+            .setContentIntent(openPi)
             .setOngoing(true)
-            .addAction(new Notification.Action.Builder(0, "Tamat Sesi", stopPi).build())
             .build();
     }
 
