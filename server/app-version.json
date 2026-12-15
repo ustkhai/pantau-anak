@@ -1,5 +1,5 @@
 {
-  "versionCode": 9,
-  "versionName": "1.6.0",
-  "notes": "Pembaikan kritikal: penghantaran WebSocket latar belakang (selesaikan isu balasan anak, peta GPS & laporan app yang disekat oleh Android NetworkOnMainThreadException) + HTTP fallback."
+  "versionCode": 10,
+  "versionName": "1.6.1",
+  "notes": "Auto-bangun semula ~1 minit apabila dihentikan dari Active Apps Stop + amaran segera ke portal ibu bapa apabila sambungan terputus/dihentikan."
 }

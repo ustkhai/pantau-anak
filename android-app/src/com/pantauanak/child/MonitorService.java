@@ -1,8 +1,10 @@
 package com.pantauanak.child;
 
 import android.Manifest;
+import android.app.ActivityManager;
 import android.app.AlarmManager;
 import android.app.AppOpsManager;
+import android.app.ApplicationExitInfo;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -111,6 +113,7 @@ public class MonitorService extends Service {
     private boolean prevUsageOk = false;
     private boolean prevOverlayOk = false;
     private boolean prevLocOk = false;
+    private boolean pendingStopAlert = false;
 
     private LocationManager locationManager;
     private final LocationListener locationListener = new LocationListener() {
@@ -141,6 +144,7 @@ public class MonitorService extends Service {
                 }
                 if (tickCounter % 30 == 2) {
                     fetchAndSendLocation();
+                    scheduleWatchdog(70_000L);
                 }
             } catch (Exception ignored) {}
             handler.postDelayed(this, 1500);
@@ -224,8 +228,10 @@ public class MonitorService extends Service {
         handler = new Handler(Looper.getMainLooper());
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         loadCachedPolicy();
+        checkPreviousUserStop();
         startForegroundSafe();
         KeepAliveJobService.schedule(this);
+        scheduleWatchdog(70_000L);
         setupLocationUpdates();
         connectWebSocket();
         handler.postDelayed(pollRunnable, 1200);
@@ -280,6 +286,11 @@ public class MonitorService extends Service {
     }
 
     private void scheduleImmediateRestart() {
+        scheduleWatchdog(2000L);
+    }
+
+    private void scheduleWatchdog(long delayMs) {
+        if (!Prefs.isPaired(this)) return;
         try {
             AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
             if (am == null) return;
@@ -288,11 +299,27 @@ public class MonitorService extends Service {
                 ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
                 : PendingIntent.FLAG_UPDATE_CURRENT;
             PendingIntent pi = PendingIntent.getBroadcast(getApplicationContext(), 9901, intent, flags);
-            long triggerAt = System.currentTimeMillis() + 2000L;
+            long triggerAt = System.currentTimeMillis() + delayMs;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
             } else {
                 am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void checkPreviousUserStop() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return;
+            List<ApplicationExitInfo> reasons = am.getHistoricalProcessExitReasons(getPackageName(), 0, 1);
+            if (reasons != null && !reasons.isEmpty()) {
+                ApplicationExitInfo last = reasons.get(0);
+                if (last.getReason() == ApplicationExitInfo.REASON_USER_REQUESTED
+                    && (System.currentTimeMillis() - last.getTimestamp()) < 10 * 60 * 1000L) {
+                    pendingStopAlert = true;
+                }
             }
         } catch (Exception ignored) {}
     }
@@ -367,6 +394,10 @@ public class MonitorService extends Service {
                 public void onOpen() {
                     wsConnected = true;
                     handler.post(() -> {
+                        if (pendingStopAlert) {
+                            pendingStopAlert = false;
+                            sendTamperAlert("PantauAnak telah dihentikan (Active Apps Stop) dan kini bersambung semula secara automatik!");
+                        }
                         syncInstalledApps();
                         syncDailyUsage();
                         fetchAndSendLocation();

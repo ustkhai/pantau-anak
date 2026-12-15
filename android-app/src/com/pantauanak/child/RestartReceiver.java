@@ -9,6 +9,9 @@ public class RestartReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (!Prefs.isPaired(context)) return;
+        if (MonitorService.isServiceRunning && MonitorService.wsConnected) {
+            return; // Already healthy & connected
+        }
         try {
             Intent svc = new Intent(context, MonitorService.class);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

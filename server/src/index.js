@@ -600,10 +600,15 @@ wss.on('connection', async (ws, req) => {
           deviceSockets.delete(deviceId);
           try {
             await Queries.setDeviceOnline(deviceId, false);
-            await Queries.addLog(deviceId, 'offline', '', '', 'Sambungan peranti anak terputus');
+            await Queries.addLog(deviceId, 'offline', '', dev.name, 'Sambungan peranti anak terputus / dihentikan');
             hub.broadcastToParent(parentId, {
               type: 'device_update',
               device: await Queries.getDeviceWithPolicy(deviceId)
+            });
+            hub.broadcastToParent(parentId, {
+              type: 'alert',
+              deviceId,
+              message: `⚠️ Sambungan ${dev.name} terputus (luar talian / dihentikan)`
             });
           } catch {}
         }
