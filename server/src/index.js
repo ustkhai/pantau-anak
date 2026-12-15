@@ -11,6 +11,7 @@ const PORT = Number(process.env.PORT || 3080);
 const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const APK_PATH = path.join(__dirname, '..', '..', 'android-app', 'build', 'PantauAnak.apk');
+const APP_VERSION_PATH = path.join(__dirname, '..', 'app-version.json');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -185,6 +186,18 @@ const server = http.createServer(async (req, res) => {
         apkReady: fs.existsSync(APK_PATH),
         apkUrl: '/download/PantauAnak.apk',
         storage: Queries.storageType
+      });
+    }
+
+    if (pathname === '/api/app-version' && req.method === 'GET') {
+      let meta = { versionCode: 4, versionName: '1.3.0', notes: '' };
+      try {
+        meta = JSON.parse(fs.readFileSync(APP_VERSION_PATH, 'utf8'));
+      } catch {}
+      return sendJson(res, 200, {
+        ...meta,
+        apkReady: fs.existsSync(APK_PATH),
+        apkUrl: '/download/PantauAnak.apk'
       });
     }
 

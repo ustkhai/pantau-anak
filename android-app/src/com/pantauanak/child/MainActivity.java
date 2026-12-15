@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.app.AppOpsManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
@@ -21,6 +22,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -45,6 +48,7 @@ public class MainActivity extends Activity {
     private TextView txtPolicySummary;
     private Button btnPair;
     private Button btnScreenShare;
+    private Button btnCheckUpdate;
     private Button btnUnpair;
 
     private TextView statusUsage;
@@ -67,6 +71,7 @@ public class MainActivity extends Activity {
         txtPolicySummary = findViewById(R.id.txt_policy_summary);
         btnPair = findViewById(R.id.btn_pair);
         btnScreenShare = findViewById(R.id.btn_screen_share);
+        btnCheckUpdate = findViewById(R.id.btn_check_update);
         btnUnpair = findViewById(R.id.btn_unpair);
 
         statusUsage = findViewById(R.id.status_usage);
@@ -82,6 +87,13 @@ public class MainActivity extends Activity {
         btnPair.setOnClickListener(v -> doPair());
         btnUnpair.setOnClickListener(v -> requireParentPin("Nyahpaut Peranti", this::doUnpair));
         btnScreenShare.setOnClickListener(v -> toggleScreenShare());
+        btnCheckUpdate.setOnClickListener(v -> requireParentPin("Semak Kemas Kini", this::checkForAppUpdate));
+
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            TextView verTxt = findViewById(R.id.txt_app_version);
+            if (verTxt != null) verTxt.setText("Perlindungan Peranti Anak • v" + pi.versionName);
+        } catch (Exception ignored) {}
 
         findViewById(R.id.btn_perm_usage).setOnClickListener(v ->
             runPermissionAction(hasUsageAccess(), () -> {
@@ -311,6 +323,117 @@ public class MainActivity extends Activity {
         Prefs.clearPairing(this);
         refreshUI();
         Toast.makeText(this, "Peranti telah dinyahpaut.", Toast.LENGTH_SHORT).show();
+    }
+
+    private void checkForAppUpdate() {
+        String serverUrl = Prefs.getServerUrl(this);
+        if (serverUrl == null || serverUrl.isEmpty()) {
+            Toast.makeText(this, "Alamat pelayan belum ditetapkan.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        btnCheckUpdate.setEnabled(false);
+        btnCheckUpdate.setText("Menyemak kemas kini...");
+
+        new Thread(() -> {
+            try {
+                PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                int currentCode = pi.versionCode;
+                String currentName = pi.versionName;
+
+                URL url = new URL(serverUrl + "/api/app-version");
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                JSONObject meta = new JSONObject(sb.toString());
+
+                int remoteCode = meta.optInt("versionCode", currentCode);
+                String remoteName = meta.optString("versionName", currentName);
+                String notes = meta.optString("notes", "");
+                String apkPath = meta.optString("apkUrl", "/download/PantauAnak.apk");
+                String fullApkUrl = apkPath.startsWith("http") ? apkPath : (serverUrl + apkPath);
+
+                runOnUiThread(() -> {
+                    btnCheckUpdate.setEnabled(true);
+                    btnCheckUpdate.setText("🔄 Semak & Kemas Kini App");
+
+                    if (remoteCode > currentCode) {
+                        new AlertDialog.Builder(this)
+                            .setTitle("Kemas Kini Tersedia (v" + remoteName + ")")
+                            .setMessage("Versi semasa: v" + currentName + "\nVersi baharu: v" + remoteName +
+                                (notes.isEmpty() ? "" : "\n\nPerubahan:\n" + notes))
+                            .setPositiveButton("Muat Turun & Pasang", (d, w) -> downloadAndInstallApk(fullApkUrl))
+                            .setNegativeButton("Nanti", null)
+                            .show();
+                    } else {
+                        new AlertDialog.Builder(this)
+                            .setTitle("Sudah Versi Terkini")
+                            .setMessage("PantauAnak sudah menggunakan versi terkini (v" + currentName + ").")
+                            .setPositiveButton("OK", null)
+                            .setNeutralButton("Pasang Semula", (d, w) -> downloadAndInstallApk(fullApkUrl))
+                            .show();
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    btnCheckUpdate.setEnabled(true);
+                    btnCheckUpdate.setText("🔄 Semak & Kemas Kini App");
+                    Toast.makeText(this, "Gagal menyemak kemas kini: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }).start();
+    }
+
+    private void downloadAndInstallApk(String apkUrl) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+            MonitorService.unlockSettingsFor(180_000L);
+            Toast.makeText(this, "Sila benarkan 'Install unknown apps' untuk PantauAnak dahulu, kemudian cuba lagi.", Toast.LENGTH_LONG).show();
+            Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+            startActivity(perm);
+            return;
+        }
+
+        btnCheckUpdate.setEnabled(false);
+        btnCheckUpdate.setText("Memuat turun APK...");
+
+        new Thread(() -> {
+            try {
+                URL url = new URL(apkUrl);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                File outFile = ApkFileProvider.getUpdateApkFile(this);
+                try (InputStream is = conn.getInputStream(); FileOutputStream fos = new FileOutputStream(outFile)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        fos.write(buf, 0, n);
+                    }
+                }
+
+                runOnUiThread(() -> {
+                    btnCheckUpdate.setEnabled(true);
+                    btnCheckUpdate.setText("🔄 Semak & Kemas Kini App");
+                    // Unlock Settings/PackageInstaller lock for 3 min so update proceeds smoothly
+                    MonitorService.unlockSettingsFor(180_000L);
+
+                    Uri apkUri = ApkFileProvider.getUpdateApkUri();
+                    Intent install = new Intent(Intent.ACTION_VIEW);
+                    install.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                    install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(install);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    btnCheckUpdate.setEnabled(true);
+                    btnCheckUpdate.setText("🔄 Semak & Kemas Kini App");
+                    Toast.makeText(this, "Gagal memuat turun kemas kini: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }).start();
     }
 
     private void startMonitorService() {

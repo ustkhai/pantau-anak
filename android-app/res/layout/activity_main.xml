@@ -40,9 +40,10 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/txt_app_version"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Perlindungan Peranti Anak • Telus &amp; Selamat"
+                    android:text="Perlindungan Peranti Anak • v1.3.0"
                     android:textColor="#94A3B8"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -188,6 +189,17 @@
                 android:text="📺 Mula / Henti Kongsi Skrin Langsung"
                 android:textAllCaps="false"
                 android:textColor="#FFFFFF"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btn_check_update"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_input"
+                android:text="🔄 Semak &amp; Kemas Kini App"
+                android:textAllCaps="false"
+                android:textColor="#E2E8F0"
                 android:textStyle="bold" />
 
             <Button

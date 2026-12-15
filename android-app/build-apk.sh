@@ -112,5 +112,23 @@ apksigner sign \
 
 apksigner verify --verbose "$SIGNED_APK"
 rm -f "$RAW_APK" "$ALIGNED_APK"
+
+# Keep server/app-version.json in sync with AndroidManifest.xml
+python3 - "$SCRIPT_DIR/AndroidManifest.xml" "$SCRIPT_DIR/../server/app-version.json" << 'PY'
+import sys, re, json, os
+manifest_path, out_path = sys.argv[1], sys.argv[2]
+txt = open(manifest_path, 'r', encoding='utf-8').read()
+vc = int(re.search(r'versionCode="(\d+)"', txt).group(1))
+vn = re.search(r'versionName="([^"]+)"', txt).group(1)
+existing = {}
+if os.path.exists(out_path):
+    try: existing = json.load(open(out_path, 'r', encoding='utf-8'))
+    except Exception: pass
+existing['versionCode'] = vc
+existing['versionName'] = vn
+json.dump(existing, open(out_path, 'w', encoding='utf-8'), indent=2)
+print(f"Synced app-version.json -> v{vn} (code {vc})")
+PY
+
 ls -lh "$SIGNED_APK"
 echo "✅ APK aligned & signed berjaya dibina: $SIGNED_APK"
