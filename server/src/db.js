@@ -169,9 +169,17 @@ async function initDb() {
         accuracy DOUBLE PRECISION DEFAULT 0,
         created_at BIGINT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS messages (
+        id SERIAL PRIMARY KEY,
+        device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+        sender TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at BIGINT NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS idx_logs_device_time ON activity_logs(device_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_usage_device_date ON usage_daily(device_id, date_str);
       CREATE INDEX IF NOT EXISTS idx_loc_device_time ON location_history(device_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_msg_device_time ON messages(device_id, created_at DESC);
     `);
     try { await pgPool.query("ALTER TABLE policies ADD COLUMN IF NOT EXISTS parent_pin TEXT DEFAULT '1234'"); } catch {}
     try { await pgPool.query("ALTER TABLE policies ADD COLUMN IF NOT EXISTS lock_settings INTEGER DEFAULT 1"); } catch {}
@@ -264,9 +272,18 @@ async function initDb() {
         created_at INTEGER NOT NULL,
         FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
       );
+      CREATE TABLE IF NOT EXISTS messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        device_id TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+      );
       CREATE INDEX IF NOT EXISTS idx_logs_device_time ON activity_logs(device_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_usage_device_date ON usage_daily(device_id, date_str);
       CREATE INDEX IF NOT EXISTS idx_loc_device_time ON location_history(device_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_msg_device_time ON messages(device_id, created_at DESC);
     `);
     try { sqliteDb.exec("ALTER TABLE policies ADD COLUMN parent_pin TEXT DEFAULT '1234'"); } catch {}
     try { sqliteDb.exec("ALTER TABLE policies ADD COLUMN lock_settings INTEGER DEFAULT 1"); } catch {}
@@ -708,6 +725,38 @@ const Queries = {
       packageName: r.packageName,
       appName: r.appName,
       detail: r.detail,
+      createdAt: Number(r.createdAt)
+    }));
+  },
+
+  async addMessage(deviceId, sender, body) {
+    const now = Date.now();
+    const clean = String(body || '').trim();
+    if (isPg) {
+      const res = await dbRun(
+        'INSERT INTO messages (device_id, sender, body, created_at) VALUES (?, ?, ?, ?) RETURNING id',
+        [deviceId, sender, clean, now]
+      );
+      return { id: Number(res.rows[0].id), deviceId, sender, body: clean, createdAt: now };
+    }
+    const res = await dbRun(
+      'INSERT INTO messages (device_id, sender, body, created_at) VALUES (?, ?, ?, ?)',
+      [deviceId, sender, clean, now]
+    );
+    return { id: res.lastInsertRowid, deviceId, sender, body: clean, createdAt: now };
+  },
+
+  async getMessages(deviceId, limit = 60) {
+    const rows = await dbAll(
+      `SELECT id, device_id as "deviceId", sender, body, created_at as "createdAt"
+       FROM messages WHERE device_id = ? ORDER BY created_at DESC LIMIT ?`,
+      [deviceId, limit]
+    );
+    return rows.reverse().map((r) => ({
+      id: Number(r.id),
+      deviceId: r.deviceId,
+      sender: r.sender,
+      body: r.body,
       createdAt: Number(r.createdAt)
     }));
   }

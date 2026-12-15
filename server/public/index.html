@@ -158,6 +158,7 @@
           <!-- Feature Tabs -->
           <nav class="sub-tabs">
             <button class="sub-tab active" data-tab="screen" type="button">📺 Skrin Langsung</button>
+            <button class="sub-tab" data-tab="messages" type="button">💬 Mesej Anak</button>
             <button class="sub-tab" data-tab="usage" type="button">📊 Laporan &amp; Aktiviti</button>
             <button class="sub-tab" data-tab="controls" type="button">🔒 Sekatan &amp; Jadual</button>
             <button class="sub-tab" data-tab="location" type="button">📍 Lokasi GPS</button>
@@ -211,6 +212,33 @@
                   (atau memaparkan pengesahan skrin Android jika belum dibenarkan).
                 </div>
               </div>
+            </div>
+          </section>
+
+          <!-- TAB: Two-Way Full-Screen Messages -->
+          <section id="pane-messages" class="tab-pane hidden">
+            <div class="panel-card">
+              <div class="card-header-row">
+                <h3>💬 Mesej Skrin Penuh &amp; Balasan Anak</h3>
+                <button id="btn-refresh-msgs" class="btn btn-ghost btn-sm" type="button">↻ Segar</button>
+              </div>
+              <p class="muted tiny" style="margin-bottom: 12px;">
+                Mesej yang dihantar akan muncul <strong>penuh skrin</strong> di atas aplikasi yang sedang dibuka anak, dan anak boleh membalas terus dari skrin tersebut.
+              </p>
+
+              <div id="chat-thread" class="chat-thread"></div>
+
+              <div class="chip-grid" style="margin: 12px 0 10px;">
+                <button type="button" class="app-chip quick-msg-btn" data-msg="Solat dulu ya! 🕌">🕌 Solat dulu ya</button>
+                <button type="button" class="app-chip quick-msg-btn" data-msg="Masa untuk belajar sekarang 📚">📚 Masa belajar</button>
+                <button type="button" class="app-chip quick-msg-btn" data-msg="Jom makan! 🍽️">🍽️ Jom makan</button>
+                <button type="button" class="app-chip quick-msg-btn" data-msg="Tolong telefon Ibu/Ayah sekarang 📞">📞 Telefon sekarang</button>
+              </div>
+
+              <form id="chat-send-form" class="inline-form">
+                <input id="chat-input" type="text" required placeholder="Taip mesej untuk dipaparkan penuh skrin di telefon anak..." />
+                <button type="submit" class="btn btn-primary">Hantar</button>
+              </form>
             </div>
           </section>
 

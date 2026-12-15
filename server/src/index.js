@@ -328,11 +328,21 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { locations: await Queries.getLocationHistory(deviceId, 30) });
       }
 
+      if (action === 'messages' && req.method === 'GET') {
+        return sendJson(res, 200, { messages: await Queries.getMessages(deviceId, 60) });
+      }
+
       if (action === 'command' && req.method === 'POST') {
         const { command, payload } = await readJsonBody(req);
         const allowed = ['start_screen_share', 'stop_screen_share', 'request_location', 'ring_alert'];
         if (!allowed.includes(command)) {
           return sendJson(res, 400, { error: 'Arahan tidak sah.' });
+        }
+        let savedMessage = null;
+        if (command === 'ring_alert') {
+          const text = (payload && payload.message ? String(payload.message).trim() : '') || 'Peringatan daripada Ibu Bapa';
+          savedMessage = await Queries.addMessage(deviceId, 'parent', text);
+          hub.broadcastToParent(auth.parent.id, { type: 'chat_message', deviceId, message: savedMessage });
         }
         const delivered = hub.sendToDevice(deviceId, { type: command, ...(payload || {}) });
         if (command === 'stop_screen_share') {
@@ -342,7 +352,7 @@ const server = http.createServer(async (req, res) => {
             device: await Queries.getDeviceWithPolicy(deviceId)
           });
         }
-        return sendJson(res, 200, { ok: true, delivered });
+        return sendJson(res, 200, { ok: true, delivered, message: savedMessage });
       }
     }
 
@@ -535,6 +545,25 @@ wss.on('connection', async (ws, req) => {
                 message: msg.reason || `Sekatan: ${msg.appName || msg.packageName}`
               });
               break;
+
+            case 'child_reply': {
+              const replyText = String(msg.message || '').trim();
+              if (replyText) {
+                const saved = await Queries.addMessage(deviceId, 'child', replyText);
+                await Queries.addLog(deviceId, 'message', '', dev.name, `Balasan anak: ${replyText}`);
+                hub.broadcastToParent(parentId, {
+                  type: 'chat_message',
+                  deviceId,
+                  message: saved
+                });
+                hub.broadcastToParent(parentId, {
+                  type: 'alert',
+                  deviceId,
+                  message: `💬 Balasan daripada ${dev.name}: "${replyText}"`
+                });
+              }
+              break;
+            }
 
             default:
               break;

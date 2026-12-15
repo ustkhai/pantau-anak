@@ -190,6 +190,8 @@
           $('btn-stop-screen').classList.remove('hidden');
         } else if (msg.type === 'usage_updated' && msg.deviceId === state.selectedId) {
           renderUsageReport(msg.report);
+        } else if (msg.type === 'chat_message' && msg.deviceId === state.selectedId && msg.message) {
+          appendChatMessage(msg.message);
         } else if (msg.type === 'alert') {
           showToast(`🛡️ ${msg.message}`);
           if (msg.deviceId === state.selectedId && state.activeTab === 'usage') {
@@ -350,6 +352,7 @@
       loadUsage(dev.id);
       loadLogs(dev.id);
       loadLocations(dev.id);
+      loadMessages(dev.id);
     }
   }
 
@@ -553,26 +556,64 @@
     const summary = $('loc-summary');
     const mapBox = $('map-container');
     if (!loc) {
-      mapBox.innerHTML = '<p class="muted tiny">Belum ada koordinat GPS diterima daripada peranti anak.</p>';
+      mapBox.innerHTML =
+        '<div style="padding:18px;text-align:center;"><p class="muted tiny">Belum ada koordinat GPS diterima daripada peranti anak.</p><p class="muted tiny" style="margin-top:6px;">Pastikan <strong>Location / GPS</strong> dihidupkan di tablet anak &amp; kebenaran <strong>#3 Lokasi GPS</strong> berwarna hijau di app PantauAnak, kemudian tekan <strong>📍 Kemas Kini Lokasi</strong>.</p></div>';
       summary.innerHTML = '';
       return;
     }
     const key = `${loc.lat.toFixed(4)},${loc.lng.toFixed(4)}`;
     if (state.lastMapKey !== key) {
       state.lastMapKey = key;
-      const d = 0.008;
-      const bbox = `${loc.lng - d}%2C${loc.lat - d}%2C${loc.lng + d}%2C${loc.lat + d}`;
-      const src = `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${loc.lat}%2C${loc.lng}`;
-      mapBox.innerHTML = `<iframe src="${src}" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>`;
+      const gmapSrc = `https://maps.google.com/maps?q=${loc.lat},${loc.lng}&z=16&output=embed`;
+      mapBox.innerHTML = `<iframe src="${gmapSrc}" loading="lazy" allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>`;
     }
     summary.innerHTML = `
       <div class="info-row"><span>Koordinat</span><strong>${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}</strong></div>
       <div class="info-row"><span>Ketepatan</span><strong>±${Math.round(loc.accuracy || 0)} meter</strong></div>
       <div class="info-row"><span>Kemas Kini</span><strong>${formatTime(loc.updatedAt)}</strong></div>
-      <a class="btn btn-outline btn-sm" target="_blank" rel="noopener" href="https://www.google.com/maps?q=${loc.lat},${loc.lng}">
-        🗺️ Buka di Google Maps
-      </a>
+      <div class="btn-row">
+        <a class="btn btn-primary btn-sm" target="_blank" rel="noopener" href="https://www.google.com/maps?q=${loc.lat},${loc.lng}">
+          🗺️ Buka di Google Maps
+        </a>
+        <a class="btn btn-outline btn-sm" target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${loc.lat}&mlon=${loc.lng}#map=16/${loc.lat}/${loc.lng}">
+          OpenStreetMap
+        </a>
+      </div>
     `;
+  }
+
+  async function loadMessages(deviceId) {
+    try {
+      const { messages } = await api(`/api/devices/${deviceId}/messages`);
+      const el = $('chat-thread');
+      if (!el) return;
+      el.innerHTML = '';
+      if (!messages || messages.length === 0) {
+        el.innerHTML = '<p class="muted tiny" style="margin:auto;">Belum ada mesej lagi. Taip mesej di bawah — ia akan muncul penuh skrin di telefon anak!</p>';
+        return;
+      }
+      for (const m of messages) {
+        appendChatMessage(m, false);
+      }
+      el.scrollTop = el.scrollHeight;
+    } catch {}
+  }
+
+  function appendChatMessage(m, scroll = true) {
+    const el = $('chat-thread');
+    if (!el || !m) return;
+    if (el.querySelector(`[data-msg-id="${m.id}"]`)) return;
+    const emptyP = el.querySelector('p.muted');
+    if (emptyP) emptyP.remove();
+    const div = document.createElement('div');
+    div.dataset.msgId = String(m.id);
+    div.className = `chat-bubble ${m.sender === 'child' ? 'chat-child' : 'chat-parent'}`;
+    div.innerHTML = `
+      <div>${escapeHtml(m.body)}</div>
+      <div class="chat-meta">${m.sender === 'child' ? '👧 Anak' : '🛡️ Ibu Bapa'} • ${formatTime(m.createdAt)}</div>
+    `;
+    el.appendChild(div);
+    if (scroll) el.scrollTop = el.scrollHeight;
   }
 
   async function loadLocations(deviceId) {
@@ -648,6 +689,8 @@
           loadLogs(dev.id);
         } else if (tab === 'location') {
           loadLocations(dev.id);
+        } else if (tab === 'messages') {
+          loadMessages(dev.id);
         }
       }
     });
@@ -711,9 +754,31 @@
   });
 
   $('btn-ring').addEventListener('click', () => {
-    const msg = prompt('Masukkan mesej peringatan untuk anak (biarkan kosong untuk bunyi sahaja):', 'Masa untuk solat / belajar ya!');
-    if (msg === null) return;
-    sendCommand('ring_alert', { message: msg.trim() });
+    const tabBtn = document.querySelector('.sub-tab[data-tab="messages"]');
+    if (tabBtn) tabBtn.click();
+    const inp = $('chat-input');
+    if (inp) inp.focus();
+  });
+
+  $('chat-send-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const inp = $('chat-input');
+    const text = inp.value.trim();
+    if (!text) return;
+    inp.value = '';
+    await sendCommand('ring_alert', { message: text });
+  });
+
+  document.querySelectorAll('.quick-msg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const text = btn.dataset.msg;
+      if (text) sendCommand('ring_alert', { message: text });
+    });
+  });
+
+  $('btn-refresh-msgs').addEventListener('click', () => {
+    const dev = getSelectedDevice();
+    if (dev) loadMessages(dev.id);
   });
   $('btn-start-screen').addEventListener('click', () => sendCommand('start_screen_share'));
   $('btn-stop-screen').addEventListener('click', () => {

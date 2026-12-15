@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.pantauanak.child"
-    android:versionCode="6"
-    android:versionName="1.4.1">
+    android:versionCode="7"
+    android:versionName="1.5.0">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -41,6 +41,12 @@
 
         <activity
             android:name=".BlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop" />
+
+        <activity
+            android:name=".MessageActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTop" />

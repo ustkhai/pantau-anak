@@ -82,10 +82,12 @@ public class MonitorService extends Service {
     private long todayTotalSeconds = 0L;
     private int tickCounter = 0;
 
-    // Reliable WindowManager overlay for locking/blocking on Android 10-15 OEM ROMs
+    // Reliable WindowManager overlays for locking/blocking & full-screen parent messages
     private WindowManager windowManager;
     private View lockOverlayView;
+    private View messageOverlayView;
     private String activeOverlayKey = "";
+    private boolean locationRegistered = false;
 
     // Live Policy cache
     private int dailyLimitMinutes = 120;
@@ -139,6 +141,17 @@ public class MonitorService extends Service {
         }
     };
 
+    public static void sendChildReply(String text) {
+        MonitorService svc = instance;
+        if (svc == null || svc.wsClient == null || !svc.wsClient.isOpen() || text == null || text.trim().isEmpty()) return;
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", "child_reply");
+            obj.put("message", text.trim());
+            svc.wsClient.sendText(obj.toString());
+        } catch (Exception ignored) {}
+    }
+
     public static void sendScreenFrame(String base64Jpeg, int width, int height) {
         MonitorService svc = instance;
         if (svc == null || svc.wsClient == null || !svc.wsClient.isOpen()) return;
@@ -185,6 +198,8 @@ public class MonitorService extends Service {
             return START_NOT_STICKY;
         }
         startForegroundSafe();
+        setupLocationUpdates();
+        fetchAndSendLocation();
         if (wsClient == null || !wsClient.isOpen()) {
             connectWebSocket();
         }
@@ -202,6 +217,7 @@ public class MonitorService extends Service {
         wsConnected = false;
         instance = null;
         hideLockOverlay();
+        hideMessageOverlay();
         if (handler != null) handler.removeCallbacksAndMessages(null);
         if (wsClient != null) wsClient.close();
         if (locationManager != null) {
@@ -406,6 +422,81 @@ public class MonitorService extends Service {
             .setAutoCancel(true)
             .build();
         nm.notify(ALERT_NOTIF_ID + 1, notif);
+
+        showFullScreenMessage(body);
+    }
+
+    private void showFullScreenMessage(String body) {
+        if (Settings.canDrawOverlays(this) && windowManager != null) {
+            hideMessageOverlay();
+            try {
+                View view = LayoutInflater.from(this).inflate(R.layout.activity_message, null);
+                TextView msgView = view.findViewById(R.id.msg_body);
+                EditText replyInput = view.findViewById(R.id.input_reply);
+                msgView.setText(body);
+
+                View.OnClickListener quickListener = v -> {
+                    Button b = (Button) v;
+                    sendChildReply(b.getText().toString());
+                    Toast.makeText(this, "Balasan dihantar kepada Ibu Bapa!", Toast.LENGTH_SHORT).show();
+                    hideMessageOverlay();
+                };
+                view.findViewById(R.id.btn_quick_1).setOnClickListener(quickListener);
+                view.findViewById(R.id.btn_quick_2).setOnClickListener(quickListener);
+                view.findViewById(R.id.btn_quick_3).setOnClickListener(quickListener);
+
+                view.findViewById(R.id.btn_send_reply).setOnClickListener(v -> {
+                    String txt = replyInput.getText().toString().trim();
+                    if (txt.isEmpty()) {
+                        Toast.makeText(this, "Sila taip balasan atau pilih balasan pantas.", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    sendChildReply(txt);
+                    Toast.makeText(this, "Balasan dihantar kepada Ibu Bapa!", Toast.LENGTH_SHORT).show();
+                    hideMessageOverlay();
+                });
+
+                view.findViewById(R.id.btn_close_msg).setOnClickListener(v -> {
+                    sendChildReply("✓ Mesej dibaca");
+                    hideMessageOverlay();
+                });
+
+                int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_PHONE;
+
+                WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    overlayType,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                    PixelFormat.OPAQUE
+                );
+                params.gravity = Gravity.CENTER;
+                params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+
+                windowManager.addView(view, params);
+                messageOverlayView = view;
+                return;
+            } catch (Exception ignored) {}
+        }
+
+        // Fallback to full-screen MessageActivity
+        Intent i = new Intent(this, MessageActivity.class);
+        i.putExtra(MessageActivity.EXTRA_MESSAGE, body);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        try { startActivity(i); } catch (Exception ignored) {}
+    }
+
+    private void hideMessageOverlay() {
+        if (messageOverlayView != null && windowManager != null) {
+            try {
+                windowManager.removeViewImmediate(messageOverlayView);
+            } catch (Exception ignored) {
+                try { windowManager.removeView(messageOverlayView); } catch (Exception ignored2) {}
+            }
+            messageOverlayView = null;
+        }
     }
 
     private void loadCachedPolicy() {
@@ -717,6 +808,13 @@ public class MonitorService extends Service {
         if (prevOverlayOk && !overlayOk) sendTamperAlert("Kebenaran Papar Atas App (Overlay) telah dimatikan!");
         if (prevLocOk && !locOk) sendTamperAlert("Kebenaran Lokasi GPS telah dimatikan!");
 
+        // If location permission was just granted after service startup, register listeners & fetch immediately!
+        if (locOk && !locationRegistered) {
+            startForegroundSafe();
+            setupLocationUpdates();
+            fetchAndSendLocation();
+        }
+
         prevUsageOk = usageOk;
         prevOverlayOk = overlayOk;
         prevLocOk = locOk;
@@ -907,12 +1005,26 @@ public class MonitorService extends Service {
         try {
             locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
             if (locationManager == null) return;
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 60_000, 25f, locationListener, Looper.getMainLooper());
+            boolean registeredAny = false;
+            if (Build.VERSION.SDK_INT >= 31 && locationManager.hasProvider(LocationManager.FUSED_PROVIDER)) {
+                try {
+                    locationManager.requestLocationUpdates(LocationManager.FUSED_PROVIDER, 45_000, 15f, locationListener, Looper.getMainLooper());
+                    registeredAny = true;
+                } catch (Exception ignored) {}
             }
             if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 60_000, 25f, locationListener, Looper.getMainLooper());
+                try {
+                    locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 45_000, 15f, locationListener, Looper.getMainLooper());
+                    registeredAny = true;
+                } catch (Exception ignored) {}
             }
+            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                try {
+                    locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 45_000, 15f, locationListener, Looper.getMainLooper());
+                    registeredAny = true;
+                } catch (Exception ignored) {}
+            }
+            locationRegistered = registeredAny;
         } catch (SecurityException ignored) {}
     }
 
@@ -923,14 +1035,37 @@ public class MonitorService extends Service {
                 locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
             }
             if (locationManager == null) return;
+            if (!locationRegistered) setupLocationUpdates();
+
+            // 1. Immediately send best cached location (if any)
             Location best = null;
             for (String p : locationManager.getProviders(true)) {
-                Location l = locationManager.getLastKnownLocation(p);
-                if (l != null && (best == null || l.getTime() > best.getTime())) {
-                    best = l;
-                }
+                try {
+                    Location l = locationManager.getLastKnownLocation(p);
+                    if (l != null && (best == null || l.getTime() > best.getTime())) {
+                        best = l;
+                    }
+                } catch (Exception ignored) {}
             }
             if (best != null) sendLocation(best);
+
+            // 2. Actively request fresh indoor (FUSED/NETWORK) + outdoor (GPS) fix
+            String[] tryProviders = Build.VERSION.SDK_INT >= 31
+                ? new String[]{ LocationManager.FUSED_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER }
+                : new String[]{ LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER };
+
+            for (String provider : tryProviders) {
+                try {
+                    if (!locationManager.isProviderEnabled(provider)) continue;
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        locationManager.getCurrentLocation(provider, null, getMainExecutor(), loc -> {
+                            if (loc != null) sendLocation(loc);
+                        });
+                    } else {
+                        locationManager.requestSingleUpdate(provider, locationListener, Looper.getMainLooper());
+                    }
+                } catch (Exception ignored) {}
+            }
         } catch (SecurityException ignored) {}
     }
 
