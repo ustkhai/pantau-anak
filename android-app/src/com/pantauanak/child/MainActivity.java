@@ -167,11 +167,14 @@ public class MainActivity extends Activity {
                 ? "● Disambung Langsung ke Portal Ibu Bapa"
                 : "● Menunggu Sambungan Pelayan...");
             txtConnStatus.setTextColor(MonitorService.wsConnected ? 0xFF4ADE80 : 0xFFFBBF24);
+            String screenState = ScreenCaptureService.isRunning
+                ? "Sedang Dilihat Ibu Bapa"
+                : (ScreenCaptureService.isReady ? "Sedia (Mod Tunggu Sedia — tiada dialog lagi)" : "Tidak Aktif");
             txtPolicySummary.setText("Pelayan: " + Prefs.getServerUrl(this) +
-                "\nStatus Skrin Langsung: " + (ScreenCaptureService.isRunning ? "Sedang Dikongsi" : "Tidak Aktif"));
-            btnScreenShare.setText(ScreenCaptureService.isRunning
-                ? "⏹ Henti Kongsi Skrin Langsung"
-                : "📺 Mula Kongsi Skrin Langsung");
+                "\nStatus Skrin Langsung: " + screenState);
+            btnScreenShare.setText(ScreenCaptureService.isReady
+                ? "⏹ Tamat Sesi Skrin Langsung"
+                : "📺 Aktifkan Skrin Langsung (1x Izin)");
         }
 
         // Permissions checklist
@@ -446,11 +449,13 @@ public class MainActivity extends Activity {
     }
 
     private void toggleScreenShare() {
-        if (ScreenCaptureService.isRunning) {
-            Intent stop = new Intent(this, ScreenCaptureService.class);
-            stop.setAction(ScreenCaptureService.ACTION_STOP);
-            startService(stop);
-            btnScreenShare.postDelayed(this::refreshUI, 400);
+        if (ScreenCaptureService.isReady) {
+            requireParentPin("Tamat Sesi Skrin", () -> {
+                Intent stop = new Intent(this, ScreenCaptureService.class);
+                stop.setAction(ScreenCaptureService.ACTION_STOP);
+                startService(stop);
+                btnScreenShare.postDelayed(this::refreshUI, 400);
+            });
         } else {
             launchScreenCapturePrompt();
         }

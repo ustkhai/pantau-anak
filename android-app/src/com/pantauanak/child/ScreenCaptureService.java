@@ -28,6 +28,8 @@ import java.nio.ByteBuffer;
 
 public class ScreenCaptureService extends Service {
     public static final String ACTION_START = "com.pantauanak.child.SCREEN_START";
+    public static final String ACTION_PAUSE = "com.pantauanak.child.SCREEN_PAUSE";
+    public static final String ACTION_RESUME = "com.pantauanak.child.SCREEN_RESUME";
     public static final String ACTION_STOP = "com.pantauanak.child.SCREEN_STOP";
     public static final String EXTRA_RESULT_CODE = "result_code";
     public static final String EXTRA_RESULT_DATA = "result_data";
@@ -35,6 +37,9 @@ public class ScreenCaptureService extends Service {
     private static final String CHANNEL_ID = "pantau_screen_share";
     private static final int NOTIF_ID = 202;
 
+    /** True while MediaProjection session is authorized & alive (standby or streaming) */
+    public static volatile boolean isReady = false;
+    /** True while actively transmitting frames to parent portal */
     public static volatile boolean isRunning = false;
 
     private MediaProjection mediaProjection;
@@ -51,34 +56,58 @@ public class ScreenCaptureService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || ACTION_STOP.equals(intent.getAction())) {
-            stopCapture("Dihentikan oleh pengguna/ibu bapa");
+        if (intent == null) {
+            return START_NOT_STICKY;
+        }
+        String action = intent.getAction();
+
+        if (ACTION_STOP.equals(action)) {
+            stopCapture("Sesi perkongsian skrin ditamatkan");
             stopSelf();
             return START_NOT_STICKY;
         }
 
-        if (ACTION_START.equals(intent.getAction())) {
+        if (ACTION_PAUSE.equals(action)) {
+            if (isReady) {
+                isRunning = false;
+                updateNotification(false);
+                MonitorService.notifyScreenShareStatus(false, "Dijeda (Sedia untuk permintaan seterusnya)");
+            }
+            return START_STICKY;
+        }
+
+        if (ACTION_RESUME.equals(action)) {
+            if (isReady) {
+                isRunning = true;
+                lastFrameMs = 0L;
+                updateNotification(true);
+                MonitorService.notifyScreenShareStatus(true, "Menstrim secara langsung");
+            }
+            return START_STICKY;
+        }
+
+        if (ACTION_START.equals(action)) {
             int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
             Intent data = intent.getParcelableExtra(EXTRA_RESULT_DATA);
             if (resultCode == 0 || data == null) {
                 stopSelf();
                 return START_NOT_STICKY;
             }
-            startForegroundNotification();
+            startForegroundNotification(true);
             startCapture(resultCode, data);
         }
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
-    private void startForegroundNotification() {
+    private Notification buildNotification(boolean streaming) {
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
                 CHANNEL_ID,
                 "Perkongsian Skrin Langsung",
-                NotificationManager.IMPORTANCE_HIGH
+                NotificationManager.IMPORTANCE_LOW
             );
-            ch.setDescription("Notifikasi aktif semasa skrin dikongsi bersama ibu bapa");
+            ch.setDescription("Notifikasi aktif semasa kebenaran skrin PantauAnak aktif");
             nm.createNotificationChannel(ch);
         }
 
@@ -93,19 +122,36 @@ public class ScreenCaptureService extends Service {
             ? new Notification.Builder(this, CHANNEL_ID)
             : new Notification.Builder(this);
 
-        Notification notif = nb
-            .setContentTitle("PantauAnak: Skrin Sedang Dikongsi")
-            .setContentText("Ibu bapa sedang melihat paparan skrin secara langsung.")
+        String title = streaming
+            ? "PantauAnak: Skrin Sedang Dilihat"
+            : "PantauAnak: Skrin Sedia (Mod Tunggu Sedia)";
+        String text = streaming
+            ? "Ibu bapa sedang melihat paparan skrin secara langsung."
+            : "Kebenaran skrin aktif — tiada data dihantar sehingga diminta ibu bapa.";
+
+        return nb
+            .setContentTitle(title)
+            .setContentText(text)
             .setSmallIcon(R.drawable.ic_shield)
             .setOngoing(true)
-            .addAction(new Notification.Action.Builder(0, "Henti Kongsi", stopPi).build())
+            .addAction(new Notification.Action.Builder(0, "Tamat Sesi", stopPi).build())
             .build();
+    }
 
+    private void startForegroundNotification(boolean streaming) {
+        Notification notif = buildNotification(streaming);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         } else {
             startForeground(NOTIF_ID, notif);
         }
+    }
+
+    private void updateNotification(boolean streaming) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            nm.notify(NOTIF_ID, buildNotification(streaming));
+        } catch (Exception ignored) {}
     }
 
     private void startCapture(int resultCode, Intent data) {
@@ -147,8 +193,11 @@ public class ScreenCaptureService extends Service {
                 try {
                     image = reader.acquireLatestImage();
                     if (image == null) return;
+                    // In standby mode, drop frame immediately (0 bandwidth, minimal CPU)
+                    if (!isRunning) return;
+
                     long now = System.currentTimeMillis();
-                    if (now - lastFrameMs < 650) return; // ~1.5 FPS
+                    if (now - lastFrameMs < 650) return;
                     lastFrameMs = now;
 
                     Image.Plane[] planes = image.getPlanes();
@@ -191,6 +240,7 @@ public class ScreenCaptureService extends Service {
                 captureHandler
             );
 
+            isReady = true;
             isRunning = true;
             MonitorService.notifyScreenShareStatus(true, "Aktif");
         } catch (Exception e) {
@@ -201,8 +251,9 @@ public class ScreenCaptureService extends Service {
     }
 
     private void stopCapture(String notifyReason) {
-        boolean wasRunning = isRunning;
+        boolean wasActive = isRunning || isReady;
         isRunning = false;
+        isReady = false;
         if (virtualDisplay != null) {
             try { virtualDisplay.release(); } catch (Exception ignored) {}
             virtualDisplay = null;
@@ -219,7 +270,7 @@ public class ScreenCaptureService extends Service {
             try { captureThread.quitSafely(); } catch (Exception ignored) {}
             captureThread = null;
         }
-        if (wasRunning && notifyReason != null) {
+        if (wasActive && notifyReason != null) {
             MonitorService.notifyScreenShareStatus(false, notifyReason);
         }
     }

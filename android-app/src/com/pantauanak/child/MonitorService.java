@@ -16,6 +16,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.graphics.PixelFormat;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -31,9 +32,18 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
 import android.provider.Settings;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
 import java.net.URLEncoder;
 import java.util.Calendar;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -56,6 +66,10 @@ public class MonitorService extends Service {
 
     public static void unlockSettingsFor(long durationMs) {
         settingsUnlockedUntilMs = System.currentTimeMillis() + durationMs;
+        MonitorService svc = instance;
+        if (svc != null && svc.handler != null) {
+            svc.handler.post(svc::hideLockOverlay);
+        }
     }
 
     private Handler handler;
@@ -64,9 +78,14 @@ public class MonitorService extends Service {
 
     private String lastForegroundPkg = "";
     private String lastForegroundName = "";
-    private long lastBlockLaunchMs = 0L;
+    private long lastBlockEventMs = 0L;
     private long todayTotalSeconds = 0L;
     private int tickCounter = 0;
+
+    // Reliable WindowManager overlay for locking/blocking on Android 10-15 OEM ROMs
+    private WindowManager windowManager;
+    private View lockOverlayView;
+    private String activeOverlayKey = "";
 
     // Live Policy cache
     private int dailyLimitMinutes = 120;
@@ -116,7 +135,7 @@ public class MonitorService extends Service {
                     fetchAndSendLocation();
                 }
             } catch (Exception ignored) {}
-            handler.postDelayed(this, 2000);
+            handler.postDelayed(this, 1500);
         }
     };
 
@@ -151,11 +170,12 @@ public class MonitorService extends Service {
         super.onCreate();
         instance = this;
         handler = new Handler(Looper.getMainLooper());
+        windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         loadCachedPolicy();
         startForegroundSafe();
         setupLocationUpdates();
         connectWebSocket();
-        handler.postDelayed(pollRunnable, 1500);
+        handler.postDelayed(pollRunnable, 1200);
     }
 
     @Override
@@ -181,6 +201,7 @@ public class MonitorService extends Service {
         destroyed = true;
         wsConnected = false;
         instance = null;
+        hideLockOverlay();
         if (handler != null) handler.removeCallbacksAndMessages(null);
         if (wsClient != null) wsClient.close();
         if (locationManager != null) {
@@ -294,21 +315,30 @@ public class MonitorService extends Service {
                     if (policy != null) {
                         Prefs.savePolicyJson(this, policy.toString());
                         applyPolicyJson(policy);
+                        pollAndEnforce(); // Enforce immediately!
                     }
                     break;
                 }
                 case "start_screen_share": {
-                    if (ScreenCaptureService.isRunning) {
-                        notifyScreenShareStatus(true, "Sudah aktif");
+                    if (ScreenCaptureService.isReady) {
+                        // Already authorized once! Resume streaming instantly without any dialog!
+                        Intent resume = new Intent(this, ScreenCaptureService.class);
+                        resume.setAction(ScreenCaptureService.ACTION_RESUME);
+                        startService(resume);
                     } else {
                         requestScreenShareFromUI();
                     }
                     break;
                 }
                 case "stop_screen_share": {
-                    Intent stop = new Intent(this, ScreenCaptureService.class);
-                    stop.setAction(ScreenCaptureService.ACTION_STOP);
-                    startService(stop);
+                    if (ScreenCaptureService.isReady) {
+                        // Pause into Standby so future parent requests do NOT ask permission again!
+                        Intent pause = new Intent(this, ScreenCaptureService.class);
+                        pause.setAction(ScreenCaptureService.ACTION_PAUSE);
+                        startService(pause);
+                    } else {
+                        notifyScreenShareStatus(false, "Tidak aktif");
+                    }
                     break;
                 }
                 case "request_location": {
@@ -341,7 +371,7 @@ public class MonitorService extends Service {
 
         Notification notif = nb
             .setContentTitle("Ibu Bapa Meminta Paparan Skrin")
-            .setContentText("Ketik di sini untuk membenarkan perkongsian skrin langsung.")
+            .setContentText("Ketik sekali untuk aktifkan mod sedia perkongsian skrin.")
             .setSmallIcon(R.drawable.ic_shield)
             .setContentIntent(pi)
             .setAutoCancel(true)
@@ -427,13 +457,15 @@ public class MonitorService extends Service {
 
         int battery = getBatteryPercent();
 
-        if (screenOn && !lastForegroundPkg.isEmpty()) {
-            if (!lastForegroundPkg.equals(getPackageName())) {
+        if (screenOn) {
+            if (!lastForegroundPkg.isEmpty() && !lastForegroundPkg.equals(getPackageName())) {
                 long curAppSec = perAppTodaySeconds.containsKey(lastForegroundPkg) ? perAppTodaySeconds.get(lastForegroundPkg) : 0L;
                 perAppTodaySeconds.put(lastForegroundPkg, curAppSec + 2L);
                 todayTotalSeconds += 2L;
             }
             enforcePolicy(lastForegroundPkg, lastForegroundName);
+        } else {
+            hideLockOverlay();
         }
 
         if (wsClient != null && wsClient.isOpen()) {
@@ -452,26 +484,32 @@ public class MonitorService extends Service {
     }
 
     private void enforcePolicy(String pkg, String appName) {
-        // Never block ourselves, system UI, settings, or launchers
-        if (pkg.equals(getPackageName())
-            || pkg.equals("com.android.systemui")
-            || pkg.contains("launcher")
-            || pkg.contains("trebuchet")
-            || pkg.contains("nexuslauncher")) {
+        // Never block PantauAnak itself or SystemUI
+        if (getPackageName().equals(pkg) || "com.android.systemui".equals(pkg)) {
+            hideLockOverlay();
             return;
         }
+
+        boolean isLauncher = pkg != null && (
+            pkg.contains("launcher")
+            || pkg.contains("trebuchet")
+            || pkg.contains("nexuslauncher")
+            || pkg.contains("home")
+        );
 
         String blockTitle = null;
         String blockReason = null;
         boolean allowPinUnlock = false;
+        boolean isGlobalLock = false;
 
-        boolean isProtectedSettingsPkg =
+        boolean isProtectedSettingsPkg = pkg != null && (
             pkg.equals("com.android.settings")
             || pkg.equals("com.google.android.packageinstaller")
             || pkg.equals("com.android.packageinstaller")
             || pkg.equals("com.samsung.android.packageinstaller")
             || pkg.equals("com.google.android.permissioncontroller")
-            || pkg.equals("com.android.permissioncontroller");
+            || pkg.equals("com.android.permissioncontroller")
+        );
 
         Calendar calNow = Calendar.getInstance();
         String todayDateStr = String.format(
@@ -481,8 +519,8 @@ public class MonitorService extends Service {
         int effectiveDailyLimit = dailyLimitMinutes > 0
             ? dailyLimitMinutes + (todayDateStr.equals(bonusDate) ? bonusMinutes : 0)
             : 0;
-        Integer perAppLimitMin = appLimits.get(pkg);
-        long appUsedSec = perAppTodaySeconds.containsKey(pkg) ? perAppTodaySeconds.get(pkg) : 0L;
+        Integer perAppLimitMin = (pkg != null) ? appLimits.get(pkg) : null;
+        long appUsedSec = (pkg != null && perAppTodaySeconds.containsKey(pkg)) ? perAppTodaySeconds.get(pkg) : 0L;
 
         if (isProtectedSettingsPkg && lockSettings && System.currentTimeMillis() > settingsUnlockedUntilMs) {
             blockTitle = "Tetapan Dikunci oleh Ibu Bapa";
@@ -491,44 +529,177 @@ public class MonitorService extends Service {
         } else if (devicePaused) {
             blockTitle = "Telefon Dijeda Sementara";
             blockReason = "Ibu bapa telah menjeda penggunaan peranti ini buat sementara waktu.";
+            allowPinUnlock = true;
+            isGlobalLock = true;
         } else if (bedtimeEnabled && isCurrentlyBedtime()) {
             blockTitle = "Waktu Tidur Aktif";
             blockReason = "Waktu tidur (" + bedtimeStart + " – " + bedtimeEnd + ") sedang berkuat kuasa.";
+            allowPinUnlock = true;
+            isGlobalLock = true;
         } else if (effectiveDailyLimit > 0 && (todayTotalSeconds / 60) >= effectiveDailyLimit) {
             blockTitle = "Had Masa Skrin Tamat";
             blockReason = "Had masa skrin harian (" + effectiveDailyLimit + " minit) telah dicapai.";
-        } else if (blockedApps.contains(pkg)) {
+            allowPinUnlock = true;
+            isGlobalLock = true;
+        } else if (pkg != null && !pkg.isEmpty() && !isLauncher && blockedApps.contains(pkg)) {
             blockTitle = "Aplikasi Disekat";
-            blockReason = "Akses kepada " + appName + " disekat oleh ibu bapa.";
-        } else if (perAppLimitMin != null && perAppLimitMin > 0 && (appUsedSec / 60) >= perAppLimitMin) {
+            blockReason = "Akses kepada " + (appName.isEmpty() ? pkg : appName) + " disekat oleh ibu bapa.";
+        } else if (pkg != null && !pkg.isEmpty() && !isLauncher && perAppLimitMin != null && perAppLimitMin > 0 && (appUsedSec / 60) >= perAppLimitMin) {
             blockTitle = "Had Masa Aplikasi Tamat";
-            blockReason = "Had penggunaan harian untuk " + appName + " (" + perAppLimitMin + " minit) telah tamat.";
+            blockReason = "Had penggunaan harian untuk " + (appName.isEmpty() ? pkg : appName) + " (" + perAppLimitMin + " minit) telah tamat.";
         }
 
         if (blockTitle != null) {
-            long now = System.currentTimeMillis();
-            if (now - lastBlockLaunchMs > 2200) {
-                lastBlockLaunchMs = now;
-                Intent i = new Intent(this, BlockActivity.class);
-                i.putExtra(BlockActivity.EXTRA_TITLE, blockTitle);
-                i.putExtra(BlockActivity.EXTRA_REASON, blockReason);
-                i.putExtra(BlockActivity.EXTRA_ALLOW_PIN_UNLOCK, allowPinUnlock);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                try {
-                    startActivity(i);
-                } catch (Exception ignored) {}
-
-                if (wsClient != null && wsClient.isOpen()) {
-                    try {
-                        JSONObject ev = new JSONObject();
-                        ev.put("type", "blocked_event");
-                        ev.put("packageName", pkg);
-                        ev.put("appName", appName);
-                        ev.put("reason", blockReason);
-                        wsClient.sendText(ev.toString());
-                    } catch (Exception ignored) {}
-                }
+            // Respect temporary parent PIN unlock for global locks too if parent unlocked settings
+            if (isGlobalLock && System.currentTimeMillis() <= settingsUnlockedUntilMs) {
+                hideLockOverlay();
+                return;
             }
+            showLockOverlay(blockTitle, blockReason, allowPinUnlock, isGlobalLock, pkg, appName);
+        } else {
+            hideLockOverlay();
+        }
+    }
+
+    private void showLockOverlay(String title, String reason, boolean allowPinUnlock, boolean isGlobalLock, String pkg, String appName) {
+        String key = title + "|" + reason + "|" + allowPinUnlock;
+        long now = System.currentTimeMillis();
+
+        // Notify parent portal at most once every 6 seconds
+        if (now - lastBlockEventMs > 6000 && wsClient != null && wsClient.isOpen()) {
+            lastBlockEventMs = now;
+            try {
+                JSONObject ev = new JSONObject();
+                ev.put("type", "blocked_event");
+                ev.put("packageName", pkg != null ? pkg : "");
+                ev.put("appName", appName != null ? appName : "");
+                ev.put("reason", reason);
+                wsClient.sendText(ev.toString());
+            } catch (Exception ignored) {}
+        }
+
+        // Primary mechanism: Reliable System Overlay (works on ALL OEM ROMs when Overlay permission is granted)
+        if (Settings.canDrawOverlays(this) && windowManager != null) {
+            if (lockOverlayView != null && key.equals(activeOverlayKey)) {
+                return; // Already showing this exact lock screen
+            }
+            hideLockOverlay();
+            try {
+                View view = LayoutInflater.from(this).inflate(R.layout.activity_block, null);
+                TextView tView = view.findViewById(R.id.block_title);
+                TextView rView = view.findViewById(R.id.block_reason);
+                Button homeBtn = view.findViewById(R.id.btn_go_home);
+                Button pinBtn = view.findViewById(R.id.btn_pin_unlock);
+
+                tView.setText(title);
+                rView.setText(reason);
+
+                if (isGlobalLock) {
+                    homeBtn.setVisibility(View.GONE);
+                } else {
+                    homeBtn.setVisibility(View.VISIBLE);
+                    homeBtn.setOnClickListener(v -> {
+                        Intent home = new Intent(Intent.ACTION_MAIN);
+                        home.addCategory(Intent.CATEGORY_HOME);
+                        home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        try { startActivity(home); } catch (Exception ignored) {}
+                        lastForegroundPkg = "";
+                        hideLockOverlay();
+                    });
+                }
+
+                if (allowPinUnlock) {
+                    pinBtn.setVisibility(View.VISIBLE);
+                    LinearLayout root = (LinearLayout) view;
+                    LinearLayout pinBox = new LinearLayout(this);
+                    pinBox.setOrientation(LinearLayout.VERTICAL);
+                    pinBox.setVisibility(View.GONE);
+                    LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                    );
+                    boxLp.topMargin = 24;
+                    pinBox.setLayoutParams(boxLp);
+
+                    EditText pinInput = new EditText(this);
+                    pinInput.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+                    pinInput.setHint("Taip PIN Ibu Bapa...");
+                    pinInput.setTextColor(0xFFFFFFFF);
+                    pinInput.setHintTextColor(0xFF94A3B8);
+                    pinInput.setBackgroundResource(R.drawable.bg_input);
+                    pinInput.setPadding(30, 24, 30, 24);
+                    pinBox.addView(pinInput);
+
+                    Button confirmBtn = new Button(this);
+                    confirmBtn.setText("Sahkan PIN");
+                    confirmBtn.setAllCaps(false);
+                    confirmBtn.setTextColor(0xFFFFFFFF);
+                    confirmBtn.setBackgroundResource(R.drawable.bg_button_primary);
+                    LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                    );
+                    btnLp.topMargin = 16;
+                    confirmBtn.setLayoutParams(btnLp);
+                    confirmBtn.setOnClickListener(cv -> {
+                        String entered = pinInput.getText().toString().trim();
+                        if (entered.equals(Prefs.getParentPin(this))) {
+                            unlockSettingsFor(180_000L);
+                            Toast.makeText(this, "Dibuka sementara selama 3 minit untuk Ibu Bapa.", Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(this, "PIN Ibu Bapa salah!", Toast.LENGTH_SHORT).show();
+                            pinInput.setText("");
+                        }
+                    });
+                    pinBox.addView(confirmBtn);
+                    root.addView(pinBox);
+
+                    pinBtn.setOnClickListener(pv -> {
+                        pinBox.setVisibility(View.VISIBLE);
+                        pinBtn.setVisibility(View.GONE);
+                        pinInput.requestFocus();
+                    });
+                } else {
+                    pinBtn.setVisibility(View.GONE);
+                }
+
+                int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_PHONE;
+
+                WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    overlayType,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                    PixelFormat.OPAQUE
+                );
+                params.gravity = Gravity.CENTER;
+                params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+
+                windowManager.addView(view, params);
+                lockOverlayView = view;
+                activeOverlayKey = key;
+                return;
+            } catch (Exception ignored) {}
+        }
+
+        // Fallback if overlay permission isn't granted: launch BlockActivity
+        Intent i = new Intent(this, BlockActivity.class);
+        i.putExtra(BlockActivity.EXTRA_TITLE, title);
+        i.putExtra(BlockActivity.EXTRA_REASON, reason);
+        i.putExtra(BlockActivity.EXTRA_ALLOW_PIN_UNLOCK, allowPinUnlock);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        try { startActivity(i); } catch (Exception ignored) {}
+    }
+
+    private void hideLockOverlay() {
+        if (lockOverlayView != null && windowManager != null) {
+            try {
+                windowManager.removeViewImmediate(lockOverlayView);
+            } catch (Exception ignored) {
+                try { windowManager.removeView(lockOverlayView); } catch (Exception ignored2) {}
+            }
+            lockOverlayView = null;
+            activeOverlayKey = "";
         }
     }
 
@@ -572,7 +743,6 @@ public class MonitorService extends Service {
             if (startMin <= endMin) {
                 return nowMin >= startMin && nowMin < endMin;
             } else {
-                // Overnight (e.g. 22:00 -> 06:30)
                 return nowMin >= startMin || nowMin < endMin;
             }
         } catch (Exception e) {
@@ -589,7 +759,7 @@ public class MonitorService extends Service {
         UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
         if (usm == null) return "";
         long end = System.currentTimeMillis();
-        long begin = end - 30_000;
+        long begin = end - 300_000; // 5-minute lookback window
         String latestPkg = "";
         try {
             UsageEvents events = usm.queryEvents(begin, end);
@@ -603,6 +773,22 @@ public class MonitorService extends Service {
                 }
             }
         } catch (Exception ignored) {}
+
+        // Fallback if no event within last 5 minutes and lastForegroundPkg is empty
+        if (latestPkg.isEmpty() && lastForegroundPkg.isEmpty()) {
+            try {
+                List<UsageStats> stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, end - 3600_000, end);
+                long bestTime = 0L;
+                if (stats != null) {
+                    for (UsageStats st : stats) {
+                        if (st.getLastTimeUsed() > bestTime) {
+                            bestTime = st.getLastTimeUsed();
+                            latestPkg = st.getPackageName();
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
         return latestPkg;
     }
 
